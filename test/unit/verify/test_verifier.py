@@ -384,6 +384,32 @@ class TestVerifierWithTimestamp:
             == caplog.records[0].message
         )
 
+    def test_verifier_at_validity_period_end(
+        self, verifier, asset, null_policy, monkeypatch
+    ):
+        # asset is a rekor v1 bundle: set threshold to 2 so both integrated time and the
+        # TSA timestamp are required
+        monkeypatch.setattr("sigstore.verify.verifier.VERIFIED_TIME_THRESHOLD", 2)
+
+        bundle = Bundle.from_json(asset("tsa/bundle.txt.sigstore").read_bytes())
+        assert bundle.verification_material.timestamp_verification_data is not None
+        gen_time = (
+            bundle.verification_material.timestamp_verification_data.rfc3161_timestamps[
+                0
+            ].tst_info.gen_time
+        )
+
+        # TimeRange is closed [start, end]: a timestamp exactly at validity_period_end is valid
+        verifier._trusted_root.get_timestamp_authorities()[
+            0
+        ]._inner.valid_for.end = gen_time
+
+        verifier.verify_artifact(
+            asset("tsa/bundle.txt").read_bytes(),
+            bundle,
+            null_policy,
+        )
+
     def test_verifier_rfc3161_error(
         self, verifier, asset, null_policy, caplog, monkeypatch
     ):
