@@ -163,7 +163,7 @@ class Verifier:
             ) and (
                 not certificate_authority.validity_period_end
                 or timestamp_response.tst_info.gen_time
-                < certificate_authority.validity_period_end
+                <= certificate_authority.validity_period_end
             ):
                 return TimestampVerificationResult(
                     source=TimestampSource.TIMESTAMP_AUTHORITY,

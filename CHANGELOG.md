@@ -19,6 +19,12 @@ All versions prior to 0.9.0 are untracked.
   Ed25519 or RSA), or EC curves (anything other than `secp256r1`, `secp384r1`,
   and `secp521r1`) now fail verification with a descriptive `VerificationError`.
 
+### Fixed
+
+* Treated `CertificateAuthority.validity_period_end` as an inclusive upper bound (`<=`)
+  during RFC 3161 timestamp verification, matching the closed `[start, end]` `TimeRange`
+  specification ([#2007](https://github.com/sigstore/sigstore-python/issues/2007)).
+
 ## [4.6.0]
 
 ### Added
