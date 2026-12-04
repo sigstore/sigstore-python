@@ -22,11 +22,12 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from sigstore_models.common.v1 import HashAlgorithm
 
 import sigstore.oidc
-from sigstore._internal.rekor.client import RekorClient
 from sigstore.dsse import StatementBuilder, Subject
-from sigstore.errors import Error, VerificationError
+from sigstore.errors import VerificationError
 from sigstore.hashes import Hashed
+from sigstore.models import Bundle, ClientTrustConfig
 from sigstore.sign import Signer, SigningContext
+from sigstore.verify import Verifier
 from sigstore.verify.policy import UnsafeNoOp
 
 
@@ -37,14 +38,14 @@ def _signer_with_identity(identity: str) -> Signer:
     """
     signer = Signer.__new__(Signer)
     signer._identity_token = pretend.stub(_identity=identity)
-    signer._Signer__cached_private_key = ec.generate_private_key(ec.SECP256R1())
     return signer
 
 
 def test_build_csr_has_empty_subject():
     # The CSR carries an empty subject regardless of the identity. Fulcio does
     # not use the subject (sigstore/fulcio#863), so we omit it entirely.
-    csr = _signer_with_identity("foo@example.com")._build_csr()
+    key = ec.generate_private_key(ec.SECP256R1())
+    csr = _signer_with_identity("foo@example.com")._build_csr(key)
 
     assert len(csr.subject) == 0
 
@@ -62,7 +63,8 @@ def test_build_csr_non_ascii_identity_produces_valid_csr():
     identity = "repo:foo/bar:environment:prod-\U0001f600"
     assert any(ord(ch) > 0x7F for ch in identity)
 
-    csr = _signer_with_identity(identity)._build_csr()
+    key = ec.generate_private_key(ec.SECP256R1())
+    csr = _signer_with_identity(identity)._build_csr(key)
 
     assert len(csr.subject) == 0
 
@@ -71,22 +73,6 @@ def test_build_csr_non_ascii_identity_produces_valid_csr():
     der = csr.public_bytes(serialization.Encoding.DER)
     reparsed = x509.load_der_x509_csr(der)
     assert len(reparsed.subject) == 0
-
-
-def test_sign_rekor_v1_rejects_sha256_prehashed_input():
-    ctx = SigningContext(
-        fulcio=pretend.stub(),
-        rekor=RekorClient("https://rekor.example.com"),
-        trusted_root=pretend.stub(),
-    )
-    digest = Hashed(
-        algorithm=HashAlgorithm.SHA2_256, digest=hashlib.sha256(b"").digest()
-    )
-    with (
-        ctx.signer(pretend.stub(), cache=False) as signer,
-        pytest.raises(Error, match="Artifact signing requires a SHA2_384 digest"),
-    ):
-        signer.sign_artifact(digest)
 
 
 @pytest.mark.staging
@@ -232,12 +218,23 @@ def test_sign_prehashed(staging):
     verifier.verify_artifact(hashed, bundle=bundle, policy=UnsafeNoOp())
 
 
-@pytest.mark.staging
 @pytest.mark.ambient_oidc
-def test_sign_dsse(staging):
-    sign_ctx, _, identity = staging
-
-    ctx = sign_ctx()
+@pytest.mark.parametrize(
+    ("env", "rekor_version"),
+    [
+        pytest.param("production", 1, marks=pytest.mark.production),
+        pytest.param("staging", 2, marks=pytest.mark.staging),
+    ],
+)
+def test_sign_dsse(sign_ctx_and_ident_for_env, env, rekor_version, null_policy):
+    _, identity = sign_ctx_and_ident_for_env
+    trust_config = (
+        ClientTrustConfig.production()
+        if env == "production"
+        else ClientTrustConfig.staging()
+    )
+    trust_config.force_tlog_version = rekor_version
+    ctx = SigningContext.from_trust_config(trust_config)
     stmt = (
         StatementBuilder()
         .subjects(
@@ -252,7 +249,13 @@ def test_sign_dsse(staging):
         )
     ).build()
 
-    with ctx.signer(identity) as signer:
+    with ctx._signer(identity, for_dsse=True) as signer:
         bundle = signer.sign_dsse(stmt)
-        # Ensures that all of our inner types serialize as expected.
-        bundle.to_json()
+
+    expected_curve = ec.SECP384R1 if rekor_version == 1 else ec.SECP256R1
+    assert isinstance(bundle.signing_certificate.public_key().curve, expected_curve)
+    verifier = Verifier(trusted_root=trust_config.trusted_root)
+    assert (
+        verifier.verify_dsse(Bundle.from_json(bundle.to_json()), null_policy)[1]
+        == stmt._contents
+    )

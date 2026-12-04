@@ -20,7 +20,6 @@ import pretend
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
-from sigstore_models.common.v1 import HashAlgorithm
 
 from sigstore import _utils as utils
 from sigstore.errors import VerificationError
@@ -66,21 +65,13 @@ kGzKLC0+6/yBmWTr2M98CIY/vg==
 @pytest.mark.parametrize(
     "size", [0, 1, 2, 4, 8, 32, 128, 1024, 128 * 1024, 1024 * 1024, 128 * 1024 * 1024]
 )
-@pytest.mark.parametrize(
-    ("algorithm", "hash_func"),
-    [
-        (HashAlgorithm.SHA2_256, hashlib.sha256),
-        (HashAlgorithm.SHA2_384, hashlib.sha384),
-    ],
-)
-def test_streaming_digest(size, algorithm, hash_func):
+def test_sha256_streaming(size):
     buf = b"x" * size
 
-    expected_digest = hash_func(buf).digest()
-    hashed = utils._digest(io.BytesIO(buf), algorithm)
+    expected_digest = hashlib.sha256(buf).digest()
+    actual_digest = utils._sha256_streaming(io.BytesIO(buf))
 
-    assert hashed.digest == expected_digest
-    assert hashed.algorithm == algorithm
+    assert expected_digest == actual_digest
 
 
 def test_load_pem_public_key_format():
