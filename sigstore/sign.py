@@ -152,7 +152,14 @@ class Signer:
         )
         if private_key is None:
             private_key = self._private_key
-        return builder.sign(private_key, hashes.SHA256())
+
+        # Fulcio's CSR allowlist pairs P-384 with SHA-384.
+        csr_hash = (
+            hashes.SHA384()
+            if isinstance(private_key.curve, ec.SECP384R1)
+            else hashes.SHA256()
+        )
+        return builder.sign(private_key, csr_hash)
 
     def _signing_cert(
         self,

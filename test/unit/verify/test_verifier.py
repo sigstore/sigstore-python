@@ -658,8 +658,11 @@ class TestSigningKeyTypes:
     @pytest.mark.parametrize("cache", [True, False])
     @pytest.mark.parametrize("prehashed", [False, True])
     @pytest.mark.parametrize(
-        ("rekor_client", "expected_curve"),
-        [(RekorClient, ec.SECP384R1), (RekorV2Client, ec.SECP256R1)],
+        ("rekor_client", "expected_curve", "expected_csr_hash"),
+        [
+            (RekorClient, ec.SECP384R1, hashes.SHA384),
+            (RekorV2Client, ec.SECP256R1, hashes.SHA256),
+        ],
     )
     def test_signing_with_rekor(
         self,
@@ -669,11 +672,12 @@ class TestSigningKeyTypes:
         prehashed,
         rekor_client,
         expected_curve,
+        expected_csr_hash,
         monkeypatch,
     ):
         def issue_certificate(csr, _identity):
             assert csr.is_signature_valid
-            assert isinstance(csr.signature_hash_algorithm, hashes.SHA256)
+            assert isinstance(csr.signature_hash_algorithm, expected_csr_hash)
             key = csr.public_key()
             assert isinstance(key.curve, expected_curve)
             return pretend.stub(cert=_leaf_cert(key), chain=[])
