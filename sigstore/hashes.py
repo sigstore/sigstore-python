@@ -24,23 +24,6 @@ from sigstore_models.common.v1 import HashAlgorithm
 
 from sigstore.errors import Error
 
-_HASH_ALGORITHMS: dict[HashAlgorithm, type[hashes.HashAlgorithm]] = {
-    HashAlgorithm.SHA2_256: hashes.SHA256,
-    HashAlgorithm.SHA2_384: hashes.SHA384,
-    HashAlgorithm.SHA2_512: hashes.SHA512,
-}
-_HASH_ALGORITHMS_BY_NAME = {
-    implementation().name: algorithm
-    for algorithm, implementation in _HASH_ALGORITHMS.items()
-}
-
-
-def _hash_algorithm(algorithm: HashAlgorithm) -> hashes.HashAlgorithm:
-    implementation = _HASH_ALGORITHMS.get(algorithm)
-    if implementation is None:
-        raise Error(f"unknown hash algorithm: {algorithm}")
-    return implementation()
-
 
 class Hashed(BaseModel, frozen=True):
     """
@@ -61,13 +44,17 @@ class Hashed(BaseModel, frozen=True):
         """
         Returns an appropriate `hashedrekord.Algorithm` for this `Hashed`.
         """
-        return rekor_types.hashedrekord.Algorithm(_hash_algorithm(self.algorithm).name)
+        if self.algorithm == HashAlgorithm.SHA2_256:
+            return rekor_types.hashedrekord.Algorithm.SHA256
+        raise Error(f"unknown hash algorithm: {self.algorithm}")
 
     def _as_prehashed(self) -> Prehashed:
         """
         Returns an appropriate Cryptography `Prehashed` for this `Hashed`.
         """
-        return Prehashed(_hash_algorithm(self.algorithm))
+        if self.algorithm == HashAlgorithm.SHA2_256:
+            return Prehashed(hashes.SHA256())
+        raise Error(f"unknown hash algorithm: {self.algorithm}")
 
     def __str__(self) -> str:
         """

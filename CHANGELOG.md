@@ -18,10 +18,7 @@ All versions prior to 0.9.0 are untracked.
 * Signing certificates with unsupported key algorithms, key types (such as
   Ed25519 or RSA), or EC curves (anything other than `secp256r1`, `secp384r1`,
   and `secp521r1`) now fail verification with a descriptive `VerificationError`.
-* New ephemeral signing keys use P-384. Artifact signatures use SHA-384,
-  including when a caller supplies a precomputed digest. Rekor v2 attestation
-  signatures also use SHA-384. Verification still accepts existing SHA-256
-  bundles.
+* Rekor v1 signers now use P-384 ephemeral keys with SHA-256.
 
 ### Fixed
 

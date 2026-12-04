@@ -50,12 +50,11 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import IO
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
-from sigstore_models.common.v1 import HashAlgorithm, HashOutput, MessageSignature
+from sigstore_models.common.v1 import HashOutput, MessageSignature
 
 from sigstore import dsse
 from sigstore import hashes as sigstore_hashes
@@ -64,19 +63,15 @@ from sigstore._internal.fulcio import (
     FulcioClient,
 )
 from sigstore._internal.rekor import EntryRequestBody, RekorLogSubmitter
-from sigstore._internal.rekor.client_v2 import RekorV2Client
+from sigstore._internal.rekor.client import RekorClient
 from sigstore._internal.sct import verify_sct
 from sigstore._internal.timestamp import TimestampAuthorityClient, TimestampError
 from sigstore._internal.trust import KeyringPurpose
-from sigstore._utils import _digest
-from sigstore.errors import Error
+from sigstore._utils import sha256_digest
 from sigstore.models import Bundle, ClientTrustConfig, TrustedRoot
 from sigstore.oidc import ExpiredIdentity, IdentityToken
 
 _logger = logging.getLogger(__name__)
-
-_SIGNING_CURVE = ec.SECP384R1()
-_SIGNING_HASH_ALGORITHM = HashAlgorithm.SHA2_384
 
 
 class Signer:
@@ -118,7 +113,12 @@ class Signer:
         """Get or generate a signing key."""
         if self.__cached_private_key is None:
             _logger.debug("no cached key; generating ephemeral key")
-            return ec.generate_private_key(_SIGNING_CURVE)
+            curve = (
+                ec.SECP384R1()
+                if isinstance(self._signing_ctx._rekor, RekorClient)
+                else ec.SECP256R1()
+            )
+            return ec.generate_private_key(curve)
         return self.__cached_private_key
 
     def _build_csr(
@@ -149,7 +149,7 @@ class Signer:
         )
         if private_key is None:
             private_key = self._private_key
-        return builder.sign(private_key, hashes.SHA384())
+        return builder.sign(private_key, hashes.SHA256())
 
     def _signing_cert(
         self,
@@ -233,11 +233,8 @@ class Signer:
         private_key = self._private_key
         cert = self._signing_cert(private_key)
 
-        # Rekor v1 verifies DSSE signatures with SHA-256 for all ECDSA curves.
-        hash_algorithm: hashes.HashAlgorithm = hashes.SHA256()
-        if isinstance(self._signing_ctx._rekor, RekorV2Client):
-            hash_algorithm = sigstore_hashes._hash_algorithm(_SIGNING_HASH_ALGORITHM)
-        content = dsse._sign(private_key, input_, hash_algorithm)
+        # Sign the statement, producing a DSSE envelope.
+        content = dsse._sign(private_key, input_)
 
         # Create the proposed DSSE log entry
         proposed_entry = self._signing_ctx._rekor._build_dsse_request(
@@ -248,31 +245,25 @@ class Signer:
 
     def sign_artifact(
         self,
-        input_: bytes | IO[bytes] | sigstore_hashes.Hashed,
+        input_: bytes | sigstore_hashes.Hashed,
     ) -> Bundle:
         """
         Sign an artifact, and return a `Bundle` corresponding to the signed result.
 
-        The input can be one of three forms:
+        The input can be one of two forms:
 
         1. A `bytes` buffer;
-        2. A binary stream;
-        3. A `Hashed` object containing a SHA-384 digest.
+        2. A `Hashed` object containing a precomputed SHA-256 digest.
 
         Regardless of the input format, the signing operation will produce a
         `hashedrekord` entry within the bundle. No other entry types
         are supported by this API.
         """
 
-        if isinstance(input_, sigstore_hashes.Hashed):
-            if input_.algorithm != _SIGNING_HASH_ALGORITHM:
-                raise Error("P-384 artifact signing requires a SHA-384 digest")
-            hashed_input = input_
-        else:
-            hashed_input = _digest(input_, _SIGNING_HASH_ALGORITHM)
-
         private_key = self._private_key
         cert = self._signing_cert(private_key)
+
+        hashed_input = sha256_digest(input_)
         artifact_signature = private_key.sign(
             hashed_input.digest, ec.ECDSA(hashed_input._as_prehashed())
         )

@@ -18,7 +18,6 @@ import hashlib
 import json
 import logging
 from datetime import UTC, datetime, timedelta
-from io import BytesIO
 
 import pretend
 import pytest
@@ -597,14 +596,8 @@ def _dsse_bundle(cert: x509.Certificate, payload: bytes, signature: bytes):
     )
 
 
-def _message_bundle(
-    cert: x509.Certificate,
-    input_: bytes,
-    signature: bytes,
-    *,
-    hashed: Hashed | None = None,
-):
-    body = _hashedrekord_from_parts(cert, signature, hashed or sha256_digest(input_))
+def _message_bundle(cert: x509.Certificate, input_: bytes, signature: bytes):
+    body = _hashedrekord_from_parts(cert, signature, sha256_digest(input_))
     return pretend.stub(
         signing_certificate=cert,
         _inner=pretend.stub(
@@ -649,38 +642,40 @@ class TestSigningKeyTypes:
         with pytest.raises(VerificationError, match="DSSE: invalid signature"):
             verifier.verify_dsse(bundle, null_policy)
 
-    @pytest.mark.parametrize(
-        ("curve", "algorithm", "hash_func", "signature_hash"),
-        [
-            (ec.SECP256R1(), HashAlgorithm.SHA2_256, hashlib.sha256, hashes.SHA256()),
-            (ec.SECP384R1(), HashAlgorithm.SHA2_256, hashlib.sha256, hashes.SHA256()),
-            (ec.SECP384R1(), HashAlgorithm.SHA2_384, hashlib.sha384, hashes.SHA384()),
-        ],
-    )
-    def test_ecdsa_message_signature(
-        self, verifier, null_policy, curve, algorithm, hash_func, signature_hash
-    ):
+    @pytest.mark.parametrize("curve", [ec.SECP256R1(), ec.SECP384R1()])
+    def test_ecdsa_message_signature(self, verifier, null_policy, curve):
         key = ec.generate_private_key(curve)
         cert = _leaf_cert(key.public_key())
-        signature = key.sign(self.payload, ec.ECDSA(signature_hash))
-        hashed = Hashed(algorithm=algorithm, digest=hash_func(self.payload).digest())
+        signature = key.sign(self.payload, ec.ECDSA(hashes.SHA256()))
 
-        bundle = _message_bundle(cert, self.payload, signature, hashed=hashed)
+        bundle = _message_bundle(cert, self.payload, signature)
         verifier.verify_artifact(self.payload, bundle, null_policy)
-        verifier.verify_artifact(hashed, bundle, null_policy)
+        verifier.verify_artifact(sha256_digest(self.payload), bundle, null_policy)
 
         with pytest.raises(VerificationError, match="Signature is invalid for input"):
             verifier.verify_artifact(self.payload + b" ", bundle, null_policy)
 
     @pytest.mark.parametrize("cache", [True, False])
-    @pytest.mark.parametrize("rekor_client", [RekorClient, RekorV2Client])
-    def test_p384_signing(
-        self, verifier, null_policy, cache, rekor_client, monkeypatch
+    @pytest.mark.parametrize("prehashed", [False, True])
+    @pytest.mark.parametrize(
+        ("rekor_client", "expected_curve"),
+        [(RekorClient, ec.SECP384R1), (RekorV2Client, ec.SECP256R1)],
+    )
+    def test_signing_with_rekor(
+        self,
+        verifier,
+        null_policy,
+        cache,
+        prehashed,
+        rekor_client,
+        expected_curve,
+        monkeypatch,
     ):
         def issue_certificate(csr, _identity):
             assert csr.is_signature_valid
+            assert isinstance(csr.signature_hash_algorithm, hashes.SHA256)
             key = csr.public_key()
-            assert isinstance(key.curve, ec.SECP384R1)
+            assert isinstance(key.curve, expected_curve)
             return pretend.stub(cert=_leaf_cert(key), chain=[])
 
         rekor = rekor_client("https://rekor.example.com")
@@ -696,14 +691,14 @@ class TestSigningKeyTypes:
             assert base64.b64decode(proposed["digest"]) == expected_digest
             assert (
                 proposed["signature"]["verifier"]["keyDetails"]
-                == "PKIX_ECDSA_P384_SHA_384"
+                == "PKIX_ECDSA_P256_SHA_256"
             )
             body = {
                 "kind": "hashedrekord",
                 "apiVersion": "0.0.2",
                 "spec": {
                     "hashedRekordV002": {
-                        "data": {"algorithm": "SHA2_384", "digest": proposed["digest"]},
+                        "data": {"algorithm": "SHA2_256", "digest": proposed["digest"]},
                         "signature": proposed["signature"],
                     }
                 },
@@ -717,11 +712,17 @@ class TestSigningKeyTypes:
                 "_finalize_sign",
                 lambda cert, content, req: (cert, content, req),
             )
-            cert, message, request = signer.sign_artifact(BytesIO(self.payload))
-            digest = hashlib.sha384(self.payload).digest()
-            assert message.message_digest.digest == digest
+            hashed = Hashed(
+                algorithm=HashAlgorithm.SHA2_256,
+                digest=hashlib.sha256(self.payload).digest(),
+            )
+            cert, message, request = signer.sign_artifact(
+                hashed if prehashed else self.payload
+            )
+            assert message.message_digest.algorithm == hashed.algorithm
+            assert message.message_digest.digest == hashed.digest
             if rekor_client is RekorV2Client:
-                log_entry = canonicalize(request, digest)
+                log_entry = canonicalize(request, hashed.digest)
             else:
                 log_entry = _log_entry("hashedrekord", "0.0.1", json.dumps(request))
             bundle = pretend.stub(
@@ -730,11 +731,7 @@ class TestSigningKeyTypes:
                 log_entry=log_entry,
             )
             verifier.verify_artifact(self.payload, bundle, null_policy)
-            verifier.verify_artifact(
-                Hashed(algorithm=HashAlgorithm.SHA2_384, digest=digest),
-                bundle,
-                null_policy,
-            )
+            verifier.verify_artifact(hashed, bundle, null_policy)
 
             statement = StatementBuilder(
                 subjects=[Subject(name="test", digest={"sha256": "00" * 32})],
@@ -747,7 +744,7 @@ class TestSigningKeyTypes:
                     signing_certificate=cert,
                     _dsse_envelope=envelope,
                     log_entry=canonicalize(
-                        request, hashlib.sha384(envelope.pae()).digest()
+                        request, hashlib.sha256(envelope.pae()).digest()
                     ),
                 )
             else:

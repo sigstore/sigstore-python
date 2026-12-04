@@ -266,11 +266,7 @@ def _pae(type_: str, body: bytes) -> bytes:
     return pae
 
 
-def _sign(
-    key: ec.EllipticCurvePrivateKey,
-    stmt: Statement,
-    hash_algorithm: hashes.HashAlgorithm,
-) -> Envelope:
+def _sign(key: ec.EllipticCurvePrivateKey, stmt: Statement) -> Envelope:
     """
     Sign for the given in-toto `Statement`, and encapsulate the resulting
     signature in a DSSE `Envelope`.
@@ -278,7 +274,7 @@ def _sign(
     pae = stmt._pae()
     _logger.debug(f"DSSE PAE: {pae!r}")
 
-    signature = key.sign(pae, ec.ECDSA(hash_algorithm))
+    signature = key.sign(pae, ec.ECDSA(hashes.SHA256()))
     return Envelope(
         _Envelope(
             payload=base64.b64encode(stmt._contents),
@@ -288,11 +284,7 @@ def _sign(
     )
 
 
-def _verify(
-    key: ec.EllipticCurvePublicKey,
-    evp: Envelope,
-    hash_algorithm: hashes.HashAlgorithm = hashes.SHA256(),
-) -> bytes:
+def _verify(key: ec.EllipticCurvePublicKey, evp: Envelope) -> bytes:
     """
     Verify the given in-toto `Envelope`, returning the verified inner payload.
 
@@ -314,7 +306,7 @@ def _verify(
     signature = evp._inner.signatures[0].sig
 
     try:
-        key.verify(signature, pae, ec.ECDSA(hash_algorithm))
+        key.verify(signature, pae, ec.ECDSA(hashes.SHA256()))
     except InvalidSignature:
         raise VerificationError("DSSE: invalid signature")
 
