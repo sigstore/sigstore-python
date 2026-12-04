@@ -1134,6 +1134,8 @@ def _collect_verification_state(
 
         _logger.debug(f"Verifying contents from: {file_or_hashed}")
 
+        # TODO: Once we drop support for detached materials, return the original
+        # input and bundle, and hash files during verification.
         all_materials.append((file_or_hashed, hashed, bundle))
 
     return (verifier, all_materials)

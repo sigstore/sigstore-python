@@ -113,6 +113,8 @@ class Signer:
         """Get or generate a signing key."""
         if self.__cached_private_key is None:
             _logger.debug("no cached key; generating ephemeral key")
+            # Older clients hash artifacts with SHA-256. Rekor v2 maps P-384
+            # keys to SHA-384.
             curve = (
                 ec.SECP384R1()
                 if isinstance(self._signing_ctx._rekor, RekorClient)
@@ -233,7 +235,7 @@ class Signer:
         private_key = self._private_key
         cert = self._signing_cert(private_key)
 
-        # Sign the statement, producing a DSSE envelope.
+        # Rekor v1 verifies DSSE signatures with SHA-256 for all ECDSA curves.
         content = dsse._sign(private_key, input_)
 
         # Create the proposed DSSE log entry
@@ -253,7 +255,8 @@ class Signer:
         The input can be one of two forms:
 
         1. A `bytes` buffer;
-        2. A `Hashed` object containing a precomputed SHA-256 digest.
+        2. A `Hashed` object containing a precomputed SHA-256 digest (e.g., for
+           inputs that are too large to buffer into memory).
 
         Regardless of the input format, the signing operation will produce a
         `hashedrekord` entry within the bundle. No other entry types
