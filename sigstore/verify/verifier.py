@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import logging
 from datetime import UTC, datetime
+from typing import IO
 
 import rekor_types
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
@@ -57,9 +58,9 @@ from sigstore._internal.sct import (
 )
 from sigstore._internal.timestamp import TimestampSource, TimestampVerificationResult
 from sigstore._internal.trust import KeyringPurpose
-from sigstore._utils import base64_encode_pem_cert, sha256_digest
+from sigstore._utils import _digest, base64_encode_pem_cert, sha256_digest
 from sigstore.errors import CertValidationError, VerificationError
-from sigstore.hashes import Hashed
+from sigstore.hashes import _HASH_ALGORITHMS_BY_NAME, Hashed
 from sigstore.models import Bundle, ClientTrustConfig, TrustedRoot
 from sigstore.verify.policy import VerificationPolicy
 
@@ -434,15 +435,15 @@ class Verifier:
 
     def verify_artifact(
         self,
-        input_: bytes | Hashed,
+        input_: bytes | IO[bytes] | Hashed,
         bundle: Bundle,
         policy: VerificationPolicy,
     ) -> None:
         """
         Public API for verifying.
 
-        `input_` is the input to verify, either as a buffer of contents or as
-        a prehashed `Hashed` object.
+        `input_` is the input to verify as a byte buffer, binary stream, or
+        prehashed `Hashed` object.
 
         `bundle` is the Sigstore `Bundle` to verify against.
 
@@ -454,16 +455,64 @@ class Verifier:
         # (1) through (6) are performed by `_verify_common_signing_cert`.
         self._verify_common_signing_cert(bundle, policy)
 
-        hashed_input = sha256_digest(input_)
         bundle_signature = bundle._inner.message_signature
         if bundle_signature is None:
             raise VerificationError("Missing bundle message signature")
 
-        # signature is verified over input digest, but if the bundle documents the digest we still
-        # want to ensure it matches the input digest:
-        if (
-            bundle_signature.message_digest is not None
-            and hashed_input.digest != bundle_signature.message_digest.digest
+        entry = bundle.log_entry
+        kind_version = entry._inner.kind_version
+        if kind_version.kind != "hashedrekord":
+            raise VerificationError(
+                f"Expected entry type hashedrekord, got {kind_version.kind}"
+            )
+
+        v1_body = None
+        if kind_version.version == "0.0.1":
+            # The verified Rekor v1 entry records the artifact hash algorithm.
+            try:
+                v1_body = rekor_types.Hashedrekord.model_validate_json(
+                    entry._inner.canonicalized_body
+                )
+            except ValidationError as exc:
+                raise VerificationError(
+                    f"invalid hashedrekord log entry: {exc}"
+                ) from exc
+            entry_hash = v1_body.spec.root.data.hash
+            if entry_hash is None:
+                raise VerificationError(
+                    "missing artifact hash in hashedrekord log entry"
+                )
+            algorithm = _HASH_ALGORITHMS_BY_NAME.get(entry_hash.algorithm.value)
+            if algorithm is None:
+                raise VerificationError(
+                    f"Unsupported artifact hash algorithm: {entry_hash.algorithm.value}"
+                )
+        elif kind_version.version == "0.0.2":
+            algorithm = v1.HashAlgorithm.SHA2_256
+        else:
+            raise VerificationError(
+                f"Unsupported hashedrekord version {kind_version.version}"
+            )
+
+        if isinstance(input_, Hashed):
+            if input_.algorithm != algorithm:
+                raise VerificationError(
+                    f"Expected an artifact digest using {algorithm.value}, "
+                    f"got {input_.algorithm.value}"
+                )
+            hashed_input = input_
+        else:
+            hashed_input = _digest(input_, algorithm)
+
+        # The bundle digest must match the digest used for signature
+        # verification. Rekor v1 bundles must also agree on the algorithm.
+        bundle_digest = bundle_signature.message_digest
+        if bundle_digest is not None and (
+            hashed_input.digest != bundle_digest.digest
+            or (
+                v1_body is not None
+                and hashed_input.algorithm != bundle_digest.algorithm
+            )
         ):
             raise VerificationError("Bundle message digest mismatch")
 
@@ -482,20 +531,16 @@ class Verifier:
 
         # (8): verify the consistency of the log entry's body against
         #      the other bundle materials (and input being verified).
-        entry = bundle.log_entry
-        if entry._inner.kind_version.kind != "hashedrekord":
-            raise VerificationError(
-                f"Expected entry type hashedrekord, got {entry._inner.kind_version.kind}"
-            )
-
-        if entry._inner.kind_version.version == "0.0.2":
+        if v1_body is None:
             _validate_hashedrekord_v002_entry_body(bundle, hashed_input)
-        elif entry._inner.kind_version.version == "0.0.1":
-            _validate_hashedrekord_v001_entry_body(bundle, hashed_input)
         else:
-            raise VerificationError(
-                f"Unsupported hashedrekord version {entry._inner.kind_version.version}"
+            expected_body = _hashedrekord_from_parts(
+                bundle.signing_certificate, bundle_signature.signature, hashed_input
             )
+            if expected_body != v1_body:
+                raise VerificationError(
+                    "transparency log entry is inconsistent with other materials"
+                )
 
 
 _SUPPORTED_EC_CURVES = (ec.SECP256R1, ec.SECP384R1, ec.SECP521R1)
@@ -565,27 +610,6 @@ def _validate_dsse_v001_entry_body(bundle: Bundle) -> None:
     ]
     if signatures != entry_body.spec.root.signatures:
         raise VerificationError("log entry signatures do not match bundle")
-
-
-def _validate_hashedrekord_v001_entry_body(
-    bundle: Bundle, hashed_input: Hashed
-) -> None:
-    """
-    Validate the Entry body for hashedrekord v001.
-    """
-    entry = bundle.log_entry
-    expected_body = _hashedrekord_from_parts(
-        bundle.signing_certificate,
-        bundle._inner.message_signature.signature,  # type: ignore[union-attr]
-        hashed_input,
-    )
-    actual_body = rekor_types.Hashedrekord.model_validate_json(
-        entry._inner.canonicalized_body
-    )
-    if expected_body != actual_body:
-        raise VerificationError(
-            "transparency log entry is inconsistent with other materials"
-        )
 
 
 def _validate_hashedrekord_v002_dsse_entry_body(bundle: Bundle) -> None:

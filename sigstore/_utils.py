@@ -158,27 +158,21 @@ def sha256_digest(
     if isinstance(input_, sigstore_hashes.Hashed):
         return input_
 
+    return _digest(input_, HashAlgorithm.SHA2_256)
+
+
+def _digest(
+    input_: bytes | IO[bytes], algorithm: HashAlgorithm
+) -> sigstore_hashes.Hashed:
+    """Compute a digest over a byte buffer or a binary stream."""
+    name = sigstore_hashes._hash_algorithm(algorithm).name
     # If the input is already buffered into memory, there's no point in
     # going back through an I/O abstraction.
     if isinstance(input_, bytes):
         return sigstore_hashes.Hashed(
-            digest=hashlib.sha256(input_).digest(), algorithm=HashAlgorithm.SHA2_256
+            digest=hashlib.new(name, input_).digest(), algorithm=algorithm
         )
 
-    return sigstore_hashes.Hashed(
-        digest=_sha256_streaming(input_), algorithm=HashAlgorithm.SHA2_256
-    )
-
-
-def _sha256_streaming(io: IO[bytes]) -> bytes:
-    """
-    Compute the SHA256 of a stream.
-
-    This function does its own internal buffering, so an unbuffered stream
-    should be supplied for optimal performance.
-    """
-
-    # NOTE: This function performs a SHA256 digest over a stream.
     # The stream's size is not checked, meaning that the stream's source
     # is implicitly trusted: if an attacker is able to truncate the stream's
     # source prematurely, then they could conceivably produce a digest
@@ -190,17 +184,13 @@ def _sha256_streaming(io: IO[bytes]) -> bytes:
     #
     # See: https://github.com/sigstore/sigstore-python/pull/329#discussion_r1041215972
 
-    sha256 = hashlib.sha256()
+    digest = hashlib.new(name)
     # Per coreutils' ioblksize.h: 128KB performs optimally across a range
     # of systems in terms of minimizing syscall overhead.
-    view = memoryview(bytearray(128 * 1024))
+    while chunk := input_.read(128 * 1024):
+        digest.update(chunk)
 
-    nbytes = io.readinto(view)  # type: ignore[attr-defined]
-    while nbytes:
-        sha256.update(view[:nbytes])
-        nbytes = io.readinto(view)  # type: ignore[attr-defined]
-
-    return sha256.digest()
+    return sigstore_hashes.Hashed(digest=digest.digest(), algorithm=algorithm)
 
 
 def read_embedded(name: str, url: str) -> bytes:

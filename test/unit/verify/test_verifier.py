@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 
 import pretend
 import pytest
@@ -596,8 +597,9 @@ def _dsse_bundle(cert: x509.Certificate, payload: bytes, signature: bytes):
     )
 
 
-def _message_bundle(cert: x509.Certificate, input_: bytes, signature: bytes):
-    body = _hashedrekord_from_parts(cert, signature, sha256_digest(input_))
+def _message_bundle(cert: x509.Certificate, input_: bytes | Hashed, signature: bytes):
+    hashed = input_ if isinstance(input_, Hashed) else sha256_digest(input_)
+    body = _hashedrekord_from_parts(cert, signature, hashed)
     return pretend.stub(
         signing_certificate=cert,
         _inner=pretend.stub(
@@ -655,13 +657,34 @@ class TestSigningKeyTypes:
         with pytest.raises(VerificationError, match="Signature is invalid for input"):
             verifier.verify_artifact(self.payload + b" ", bundle, null_policy)
 
+    def test_rekor_v1_rejects_mismatched_digest_algorithm(self, verifier, null_policy):
+        key = ec.generate_private_key(ec.SECP384R1())
+        cert = _leaf_cert(key.public_key())
+        signature = key.sign(self.payload, ec.ECDSA(hashes.SHA384()))
+        hashed = Hashed(
+            algorithm=HashAlgorithm.SHA2_384,
+            digest=hashlib.sha384(self.payload).digest(),
+        )
+        bundle = _message_bundle(cert, hashed, signature)
+
+        with pytest.raises(
+            VerificationError, match="Expected an artifact digest using"
+        ):
+            verifier.verify_artifact(sha256_digest(self.payload), bundle, null_policy)
+
+        bundle._inner.message_signature.message_digest = pretend.stub(
+            algorithm=HashAlgorithm.SHA2_256, digest=hashed.digest
+        )
+        with pytest.raises(VerificationError, match="Bundle message digest mismatch"):
+            verifier.verify_artifact(self.payload, bundle, null_policy)
+
     @pytest.mark.parametrize("cache", [True, False])
     @pytest.mark.parametrize("prehashed", [False, True])
     @pytest.mark.parametrize(
-        ("rekor_client", "expected_curve", "expected_csr_hash"),
+        ("rekor_client", "expected_curve", "expected_csr_hash", "artifact_algorithm"),
         [
-            (RekorClient, ec.SECP384R1, hashes.SHA384),
-            (RekorV2Client, ec.SECP256R1, hashes.SHA256),
+            (RekorClient, ec.SECP384R1, hashes.SHA384, HashAlgorithm.SHA2_384),
+            (RekorV2Client, ec.SECP256R1, hashes.SHA256, HashAlgorithm.SHA2_256),
         ],
     )
     def test_signing_with_rekor(
@@ -673,6 +696,7 @@ class TestSigningKeyTypes:
         rekor_client,
         expected_curve,
         expected_csr_hash,
+        artifact_algorithm,
         monkeypatch,
     ):
         def issue_certificate(csr, _identity):
@@ -717,11 +741,11 @@ class TestSigningKeyTypes:
                 lambda cert, content, req: (cert, content, req),
             )
             hashed = Hashed(
-                algorithm=HashAlgorithm.SHA2_256,
-                digest=hashlib.sha256(self.payload).digest(),
+                algorithm=artifact_algorithm,
+                digest=hashlib.new(expected_csr_hash.name, self.payload).digest(),
             )
             cert, message, request = signer.sign_artifact(
-                hashed if prehashed else self.payload
+                hashed if prehashed else BytesIO(self.payload)
             )
             assert message.message_digest.algorithm == hashed.algorithm
             assert message.message_digest.digest == hashed.digest
@@ -734,7 +758,7 @@ class TestSigningKeyTypes:
                 _inner=pretend.stub(message_signature=message),
                 log_entry=log_entry,
             )
-            verifier.verify_artifact(self.payload, bundle, null_policy)
+            verifier.verify_artifact(BytesIO(self.payload), bundle, null_policy)
             verifier.verify_artifact(hashed, bundle, null_policy)
 
             statement = StatementBuilder(

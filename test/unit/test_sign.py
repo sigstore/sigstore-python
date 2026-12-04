@@ -22,8 +22,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from sigstore_models.common.v1 import HashAlgorithm
 
 import sigstore.oidc
+from sigstore._internal.rekor.client import RekorClient
 from sigstore.dsse import StatementBuilder, Subject
-from sigstore.errors import VerificationError
+from sigstore.errors import Error, VerificationError
 from sigstore.hashes import Hashed
 from sigstore.sign import Signer, SigningContext
 from sigstore.verify.policy import UnsafeNoOp
@@ -70,6 +71,22 @@ def test_build_csr_non_ascii_identity_produces_valid_csr():
     der = csr.public_bytes(serialization.Encoding.DER)
     reparsed = x509.load_der_x509_csr(der)
     assert len(reparsed.subject) == 0
+
+
+def test_sign_rekor_v1_rejects_sha256_prehashed_input():
+    ctx = SigningContext(
+        fulcio=pretend.stub(),
+        rekor=RekorClient("https://rekor.example.com"),
+        trusted_root=pretend.stub(),
+    )
+    digest = Hashed(
+        algorithm=HashAlgorithm.SHA2_256, digest=hashlib.sha256(b"").digest()
+    )
+    with (
+        ctx.signer(pretend.stub(), cache=False) as signer,
+        pytest.raises(Error, match="Artifact signing requires a SHA2_384 digest"),
+    ):
+        signer.sign_artifact(digest)
 
 
 @pytest.mark.staging

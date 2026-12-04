@@ -18,7 +18,10 @@ All versions prior to 0.9.0 are untracked.
 * Signing certificates with unsupported key algorithms, key types (such as
   Ed25519 or RSA), or EC curves (anything other than `secp256r1`, `secp384r1`,
   and `secp521r1`) now fail verification with a descriptive `VerificationError`.
-* Rekor v1 signers now use P-384 ephemeral keys with SHA-256.
+* Rekor v1 signers now use P-384 ephemeral keys with SHA-384 for artifacts
+  and SHA-256 for attestations. Older sigstore-python releases cannot verify
+  the new SHA-384 artifact bundles. Verification still accepts existing
+  SHA-256 bundles.
 
 ### Fixed
 

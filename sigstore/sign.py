@@ -50,11 +50,12 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from typing import IO
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
-from sigstore_models.common.v1 import HashOutput, MessageSignature
+from sigstore_models.common.v1 import HashAlgorithm, HashOutput, MessageSignature
 
 from sigstore import dsse
 from sigstore import hashes as sigstore_hashes
@@ -67,7 +68,8 @@ from sigstore._internal.rekor.client import RekorClient
 from sigstore._internal.sct import verify_sct
 from sigstore._internal.timestamp import TimestampAuthorityClient, TimestampError
 from sigstore._internal.trust import KeyringPurpose
-from sigstore._utils import sha256_digest
+from sigstore._utils import _digest
+from sigstore.errors import Error
 from sigstore.models import Bundle, ClientTrustConfig, TrustedRoot
 from sigstore.oidc import ExpiredIdentity, IdentityToken
 
@@ -255,16 +257,17 @@ class Signer:
 
     def sign_artifact(
         self,
-        input_: bytes | sigstore_hashes.Hashed,
+        input_: bytes | IO[bytes] | sigstore_hashes.Hashed,
     ) -> Bundle:
         """
         Sign an artifact, and return a `Bundle` corresponding to the signed result.
 
-        The input can be one of two forms:
+        The input can be a byte buffer, a binary stream, or a `Hashed` object
+        containing a precomputed digest. Use SHA-384 for Rekor v1 and SHA-256
+        for Rekor v2.
 
-        1. A `bytes` buffer;
-        2. A `Hashed` object containing a precomputed SHA-256 digest (e.g., for
-           inputs that are too large to buffer into memory).
+        Binary streams and precomputed digests support artifacts that are too
+        large to buffer into memory.
 
         Regardless of the input format, the signing operation will produce a
         `hashedrekord` entry within the bundle. No other entry types
@@ -272,9 +275,20 @@ class Signer:
         """
 
         private_key = self._private_key
-        cert = self._signing_cert(private_key)
+        # Rekor pairs P-384 with SHA-384 for artifact signatures.
+        algorithm = (
+            HashAlgorithm.SHA2_384
+            if isinstance(private_key.curve, ec.SECP384R1)
+            else HashAlgorithm.SHA2_256
+        )
+        if isinstance(input_, sigstore_hashes.Hashed):
+            if input_.algorithm != algorithm:
+                raise Error(f"Artifact signing requires a {algorithm.value} digest")
+            hashed_input = input_
+        else:
+            hashed_input = _digest(input_, algorithm)
 
-        hashed_input = sha256_digest(input_)
+        cert = self._signing_cert(private_key)
         artifact_signature = private_key.sign(
             hashed_input.digest, ec.ECDSA(hashed_input._as_prehashed())
         )
