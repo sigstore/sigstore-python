@@ -113,8 +113,9 @@ class Signer:
         """Get or generate a signing key."""
         if self.__cached_private_key is None:
             _logger.debug("no cached key; generating ephemeral key")
-            # Older clients hash artifacts with SHA-256. Rekor v2 maps P-384
-            # keys to SHA-384.
+            # Rekor v2 pairs P-384 with SHA-384, so keep P-256 there for
+            # compatibility with verifiers that expect SHA-256 artifact digests.
+            # TODO: Drop P-256 for Rekor v2 by default.
             curve = (
                 ec.SECP384R1()
                 if isinstance(self._signing_ctx._rekor, RekorClient)
