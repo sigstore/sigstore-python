@@ -25,19 +25,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn, TypeAlias
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding
-from cryptography.x509 import load_pem_x509_certificate
+from cryptography.x509 import Certificate, load_pem_x509_certificate
 from pydantic import ValidationError
 from rich.console import Console
 from rich.logging import RichHandler
 from sigstore_models.bundle.v1 import Bundle as RawBundle
-from sigstore_models.common.v1 import HashAlgorithm
 
 from sigstore import __version__, dsse
 from sigstore._internal.fulcio.client import ExpiredCertificate
+from sigstore._internal.key_details import _get_key_details, _get_prehash
 from sigstore._internal.rekor import _hashedrekord_from_parts
 from sigstore._internal.rekor.client import RekorClient
-from sigstore._utils import sha256_digest
+from sigstore._utils import _digest, sha256_digest
 from sigstore.dsse import StatementBuilder, Subject
 from sigstore.dsse._predicate import (
     PredicateType,
@@ -45,7 +47,7 @@ from sigstore.dsse._predicate import (
     SLSAPredicateV1_0,
 )
 from sigstore.errors import CertValidationError, Error, VerificationError
-from sigstore.hashes import Hashed
+from sigstore.hashes import _HASH_ALGORITHMS_BY_NAME, Hashed, _hash_algorithm
 from sigstore.models import Bundle, ClientTrustConfig, InvalidBundle
 from sigstore.oidc import (
     ExpiredIdentity,
@@ -166,23 +168,21 @@ def _add_shared_verify_input_options(group: argparse._ArgumentGroup) -> None:
         path = Path(arg)
         if path.is_file():
             return path
-        elif arg.startswith("sha256"):
-            digest = bytes.fromhex(arg[len("sha256:") :])
-            if len(digest) != 32:
-                raise ValueError
-            return Hashed(
-                digest=digest,
-                algorithm=HashAlgorithm.SHA2_256,
-            )
-        else:
+        prefix, _, hex_digest = arg.partition(":")
+        algorithm = _HASH_ALGORITHMS_BY_NAME.get(prefix)
+        if algorithm is None:
             raise ValueError
+        digest = bytes.fromhex(hex_digest)
+        if len(digest) != _hash_algorithm(algorithm).digest_size:
+            raise ValueError
+        return Hashed(digest=digest, algorithm=algorithm)
 
     group.add_argument(
         "files_or_digest",
         metavar="FILE_OR_DIGEST",
         type=file_or_digest,
         nargs="+",
-        help="The file path or the digest to verify. The digest should start with the 'sha256:' prefix.",
+        help="The file path or digest to verify. Prefix digests with sha256:, sha384:, or sha512:.",
     )
 
 
@@ -703,21 +703,21 @@ def _sign_file_threaded(
 ) -> None:
     """sign method to be called from signing thread"""
     _logger.debug(f"signing for {file.name}")
-    with file.open(mode="rb") as io:
-        # The input can be indefinitely large, so we perform a streaming
-        # digest and sign the prehash rather than buffering it fully.
-        digest = sha256_digest(io)
     try:
-        if predicate is None:
-            result = signer.sign_artifact(input_=digest)
-        else:
-            subject = Subject(name=file.name, digest={"sha256": digest.digest.hex()})
-            statement_builder = StatementBuilder(
-                subjects=[subject],
-                predicate_type=predicate_type,
-                predicate=predicate,
-            )
-            result = signer.sign_dsse(statement_builder.build())
+        with file.open(mode="rb") as io:
+            if predicate is None:
+                result = signer.sign_artifact(input_=io)
+            else:
+                digest = sha256_digest(io)
+                subject = Subject(
+                    name=file.name, digest={"sha256": digest.digest.hex()}
+                )
+                statement_builder = StatementBuilder(
+                    subjects=[subject],
+                    predicate_type=predicate_type,
+                    predicate=predicate,
+                )
+                result = signer.sign_dsse(statement_builder.build())
     except ExpiredIdentity:
         _logger.error("Signature failed: identity token has expired")
         raise
@@ -946,13 +946,12 @@ def _sign(args: argparse.Namespace) -> None:
 
 def _collect_verification_state(
     args: argparse.Namespace,
-) -> tuple[Verifier, list[tuple[Path | Hashed, Hashed, Bundle]]]:
+) -> tuple[Verifier, list[tuple[Path | Hashed, Path | Hashed, Bundle]]]:
     """
     Performs CLI functionality common across all `sigstore verify` subcommands.
 
-    Returns a tuple of the active verifier instance and a list of `(path, hashed, bundle)`
-    tuples, where `path` is the filename for display purposes, `hashed` is the
-    pre-hashed input to the file being verified and `bundle` is the `Bundle` to verify with.
+    Returns the active verifier and a list of tuples containing the display
+    input, the path or digest to verify, and the corresponding bundle.
     """
 
     # Fail if --certificate, --signature, or --bundle is specified, and we
@@ -980,7 +979,7 @@ def _collect_verification_state(
     ):
         _invalid_arguments(
             args,
-            "verifying a digest input (sha256:*) needs either --bundle or both --certificate and --signature",
+            "verifying a digest input needs either --bundle or both --certificate and --signature",
         )
 
     # Fail if `--certificate` or `--signature` is used with `--offline`.
@@ -1097,12 +1096,7 @@ def _collect_verification_state(
 
     all_materials = []
     for file_or_hashed, materials in input_map.items():
-        if isinstance(file_or_hashed, Path):
-            with file_or_hashed.open(mode="rb") as io:
-                hashed = sha256_digest(io)
-        else:
-            hashed = file_or_hashed
-
+        verification_input = file_or_hashed
         if isinstance(materials, VerificationBundledMaterials):
             # Load the bundle
             _logger.debug(f"Using bundle from: {materials.bundle}")
@@ -1122,6 +1116,11 @@ def _collect_verification_state(
             # When using "detached" materials, we *must* retrieve the log
             # entry from the online log.
             # TODO: This should be abstracted somewhere much better.
+            hashed = (
+                _hash_detached_artifact(file_or_hashed, cert, signature)
+                if isinstance(file_or_hashed, Path)
+                else file_or_hashed
+            )
             log_entry = verifier._rekor.log.entries.retrieve.post(
                 _hashedrekord_from_parts(cert, signature, hashed)
             )
@@ -1131,25 +1130,44 @@ def _collect_verification_state(
                     f"No matching log entry for {file_or_hashed}'s verification materials",
                 )
             bundle = Bundle.from_parts(cert, signature, log_entry)
+            verification_input = hashed
 
         _logger.debug(f"Verifying contents from: {file_or_hashed}")
 
-        all_materials.append((file_or_hashed, hashed, bundle))
+        all_materials.append((file_or_hashed, verification_input, bundle))
 
     return (verifier, all_materials)
+
+
+def _hash_detached_artifact(file: Path, cert: Certificate, signature: bytes) -> Hashed:
+    key = cert.public_key()
+    with file.open(mode="rb") as stream:
+        if isinstance(key, ec.EllipticCurvePublicKey) and isinstance(
+            key.curve, (ec.SECP384R1, ec.SECP521R1)
+        ):
+            algorithm, _ = _get_prehash(_get_key_details(cert))
+            hashed = _digest(stream, algorithm)
+            try:
+                key.verify(signature, hashed.digest, ec.ECDSA(hashed._as_prehashed()))
+            except InvalidSignature:
+                # Older clients signed with SHA-256 regardless of the curve.
+                stream.seek(0)
+            else:
+                return hashed
+        return sha256_digest(stream)
 
 
 def _verify_identity(args: argparse.Namespace) -> None:
     verifier, materials = _collect_verification_state(args)
 
-    for file_or_digest, hashed, bundle in materials:
+    for file_or_digest, verification_input, bundle in materials:
         policy_ = policy.Identity(
             identity=args.cert_identity,
             issuer=args.cert_oidc_issuer,
         )
 
         try:
-            statement = _verify_common(verifier, hashed, bundle, policy_)
+            statement = _verify_common(verifier, verification_input, bundle, policy_)
             print(f"OK: {file_or_digest}", file=sys.stderr)
             if statement is not None:
                 print(statement._contents.decode())
@@ -1200,9 +1218,9 @@ def _verify_github(args: argparse.Namespace) -> None:
     policy_ = policy.AllOf(inner_policies)
 
     verifier, materials = _collect_verification_state(args)
-    for file_or_digest, hashed, bundle in materials:
+    for file_or_digest, verification_input, bundle in materials:
         try:
-            statement = _verify_common(verifier, hashed, bundle, policy_)
+            statement = _verify_common(verifier, verification_input, bundle, policy_)
             print(f"OK: {file_or_digest}", file=sys.stderr)
             if statement is not None:
                 print(statement._contents)
@@ -1218,7 +1236,7 @@ def _verify_github(args: argparse.Namespace) -> None:
 
 def _verify_common(
     verifier: Verifier,
-    hashed: Hashed,
+    input_: Path | Hashed,
     bundle: Bundle,
     policy_: policy.VerificationPolicy,
 ) -> dsse.Statement | None:
@@ -1240,18 +1258,23 @@ def _verify_common(
             raise VerificationError(f"expected JSON payload for DSSE, got {type_}")
 
         stmt = dsse.Statement(payload)
+        if isinstance(input_, Path):
+            with input_.open(mode="rb") as stream:
+                hashed = sha256_digest(stream)
+        else:
+            hashed = input_
         if not stmt._matches_digest(hashed):
             raise VerificationError(
                 f"in-toto statement has no subject for digest {hashed.digest.hex()}"
             )
         return stmt
+
+    if isinstance(input_, Path):
+        with input_.open(mode="rb") as stream:
+            verifier.verify_artifact(stream, bundle, policy_)
     else:
-        verifier.verify_artifact(
-            input_=hashed,
-            bundle=bundle,
-            policy=policy_,
-        )
-        return None
+        verifier.verify_artifact(input_, bundle, policy_)
+    return None
 
 
 def _get_trust_config(args: argparse.Namespace) -> ClientTrustConfig:

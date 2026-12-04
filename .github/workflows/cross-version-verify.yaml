@@ -24,34 +24,8 @@ on:
 permissions: {}
 
 jobs:
-  sign:
-    name: Sign
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - name: Fetch testing oidc token
-        run: |
-          curl --fail --retry 3 --output oidc-token.txt \
-            https://storage.googleapis.com/sigstore-conformance-testing-token/untrusted-testing-token.txt
-      - name: Sign
-        run: |
-          touch artifact
-          uv run python -m sigstore --staging sign --bundle artifact-staging-rekor2.sigstore.json --identity-token $(cat oidc-token.txt) --rekor-version=2 artifact
-          uv run python -m sigstore --staging sign --bundle artifact-staging-rekor1.sigstore.json --identity-token $(cat oidc-token.txt) --rekor-version=1 artifact
-          uv run python -m sigstore sign --bundle artifact-prod-rekor1.sigstore.json --identity-token $(cat oidc-token.txt) --rekor-version=1 artifact
-      - name: upload signature bundle
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bundle
-          path: artifact*.sigstore.json
-          if-no-files-found: error
-          retention-days: 1
   verify:
-    name: Verify with ${{ matrix.version }} on ${{ matrix.env }}
-    needs: [ sign ]
+    name: Verify a bundle from ${{ matrix.version }} on ${{ matrix.env }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false # Don't cancel other jobs if one fails
@@ -60,7 +34,7 @@ jobs:
         version: [ 3.5.6, 3.6.7, 4.0.0, 4.1.0, 4.2.0, 4.3.0, 4.4.0, 4.5.1 ]
         env: [ staging, prod ]
         exclude:
-          # exclude staging for versions with https://github.com/sigstore/sigstore-python/issues/1656
+          # Keep staging coverage on releases that interoperated with that instance.
           - env: staging
             version: 3.5.6
           - env: staging
@@ -69,32 +43,35 @@ jobs:
             version: 4.1.0
 
     steps:
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: |
-          uv tool install --prerelease=allow sigstore==${{ matrix.version }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: bundle
-      - run: touch artifact
-      - name: Verify (Rekor v2)
-        # Rekor v2 is currently only available on staging, and only supported on sigstore-python 4.x
-        if: startsWith(matrix.version, '3.') != true && matrix.env == 'staging'
-        env:
-          ENV_OPT: ${{ matrix.env == 'staging' && '--staging' || '' }}
-          BUNDLE: artifact-${{matrix.env}}-rekor2.sigstore.json
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Fetch testing OIDC token
         run: |
-          sigstore $ENV_OPT verify identity --verbose \
-            --cert-identity "untrusted-sa@sigstore-conformance.iam.gserviceaccount.com" \
-            --cert-oidc-issuer "https://accounts.google.com" \
-            --bundle $BUNDLE \
-            artifact
-      - name: Verify (Rekor v1)
+          curl --fail --retry 3 --output oidc-token.txt \
+            https://storage.googleapis.com/sigstore-conformance-testing-token/untrusted-testing-token.txt
+      - name: Sign with the released client and verify with the current client
         env:
+          VERSION: ${{ matrix.version }}
           ENV_OPT: ${{ matrix.env == 'staging' && '--staging' || '' }}
-          BUNDLE: artifact-${{matrix.env}}-rekor1.sigstore.json
         run: |
-          sigstore $ENV_OPT verify identity --verbose \
-            --cert-identity "untrusted-sa@sigstore-conformance.iam.gserviceaccount.com" \
-            --cert-oidc-issuer "https://accounts.google.com" \
-            --bundle $BUNDLE \
-            artifact
+          touch artifact
+          versions=(1)
+          if [[ $VERSION == 4.* && -n $ENV_OPT ]]; then
+            versions+=(2)
+          fi
+
+          for rekor_version in "${versions[@]}"; do
+            rekor_opt=()
+            if [[ $VERSION == 4.* ]]; then
+              rekor_opt=(--rekor-version "$rekor_version")
+            fi
+            bundle="artifact-rekor$rekor_version.sigstore.json"
+            uvx --prerelease=allow --from "sigstore==$VERSION" sigstore $ENV_OPT sign \
+              --bundle "$bundle" --identity-token "$(cat oidc-token.txt)" "${rekor_opt[@]}" artifact
+            uv run python -m sigstore $ENV_OPT verify identity --verbose \
+              --cert-identity "untrusted-sa@sigstore-conformance.iam.gserviceaccount.com" \
+              --cert-oidc-issuer "https://accounts.google.com" \
+              --bundle "$bundle" artifact
+          done
