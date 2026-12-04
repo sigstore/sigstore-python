@@ -1134,6 +1134,8 @@ def _collect_verification_state(
 
         _logger.debug(f"Verifying contents from: {file_or_hashed}")
 
+        # TODO: we can remove `file_or_hashed` here once we drop
+        # support for detached materials as inputs.
         all_materials.append((file_or_hashed, verification_input, bundle))
 
     return (verifier, all_materials)
