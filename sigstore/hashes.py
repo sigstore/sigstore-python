@@ -24,7 +24,7 @@ from sigstore_models.common.v1 import HashAlgorithm
 
 from sigstore.errors import Error
 
-_HASH_ALGORITHMS: dict[HashAlgorithm, type[hashes.HashAlgorithm]] = {
+_HASH_ALGORITHMS: dict[HashAlgorithm, type[hashes.SHA256 | hashes.SHA384]] = {
     HashAlgorithm.SHA2_256: hashes.SHA256,
     HashAlgorithm.SHA2_384: hashes.SHA384,
 }
@@ -34,7 +34,7 @@ _HASH_ALGORITHMS_BY_NAME = {
 }
 
 
-def _hash_algorithm(algorithm: HashAlgorithm) -> hashes.HashAlgorithm:
+def _hash_algorithm(algorithm: HashAlgorithm) -> hashes.SHA256 | hashes.SHA384:
     implementation = _HASH_ALGORITHMS.get(algorithm)
     if implementation is None:
         raise Error(f"unknown hash algorithm: {algorithm}")

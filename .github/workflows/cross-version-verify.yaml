@@ -72,14 +72,14 @@ jobs:
             --cert-oidc-issuer "https://accounts.google.com" \
             --bundle artifact-rekor2.sigstore.json artifact
 
-  verify-released-rekor-v1:
+  verify-rekor-v1:
     name: Verify a bundle from ${{ matrix.version }} on ${{ matrix.env }} (Rekor v1)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false # Don't cancel other jobs if one fails
       matrix:
-        # Released clients use SHA-256 for artifact signatures.
-        version: [ 3.5.6, 3.6.7, 4.0.0, 4.1.0, 4.2.0, 4.3.0, 4.4.0, 4.5.1 ]
+        # The listed releases use SHA-256 for artifact signatures.
+        version: [ current, 3.5.6, 3.6.7, 4.0.0, 4.1.0, 4.2.0, 4.3.0, 4.4.0, 4.5.1 ]
         env: [ staging, prod ]
         exclude:
           # exclude staging for versions with https://github.com/sigstore/sigstore-python/issues/1656
@@ -99,47 +99,26 @@ jobs:
         run: |
           curl --fail --retry 3 --output oidc-token.txt \
             https://storage.googleapis.com/sigstore-conformance-testing-token/untrusted-testing-token.txt
-      - name: Sign with the released client and verify with the current client
+      - name: Sign with the selected client and verify with the current client
         env:
           VERSION: ${{ matrix.version }}
           ENV_OPT: ${{ matrix.env == 'staging' && '--staging' || '' }}
         run: |
           touch artifact
-          rekor_opt=()
-          if [[ $VERSION == 4.* ]]; then
-            rekor_opt=(--rekor-version=1)
+          if [[ $VERSION == current ]]; then
+            signer=(uv run python -m sigstore)
+          else
+            signer=(uvx --prerelease=allow --from "sigstore==$VERSION" sigstore)
           fi
-          uvx --prerelease=allow --from "sigstore==$VERSION" sigstore $ENV_OPT sign \
+          rekor_opt=(--rekor-version=1)
+          if [[ $VERSION == 3.* ]]; then
+            rekor_opt=()
+          fi
+          "${signer[@]}" $ENV_OPT sign \
             --bundle artifact-rekor1.sigstore.json --identity-token "$(cat oidc-token.txt)" "${rekor_opt[@]}" artifact
-          uv run python -m sigstore $ENV_OPT verify identity --verbose \
-            --cert-identity "untrusted-sa@sigstore-conformance.iam.gserviceaccount.com" \
-            --cert-oidc-issuer "https://accounts.google.com" \
-            --bundle artifact-rekor1.sigstore.json artifact
-
-  verify-current-rekor-v1:
-    name: Sign and verify SHA-384 on ${{ matrix.env }} (Rekor v1)
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false # Don't cancel other jobs if one fails
-      matrix:
-        env: [ staging, prod ]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - name: Fetch testing OIDC token
-        run: |
-          curl --fail --retry 3 --output oidc-token.txt \
-            https://storage.googleapis.com/sigstore-conformance-testing-token/untrusted-testing-token.txt
-      - name: Sign and verify with the current client
-        env:
-          ENV_OPT: ${{ matrix.env == 'staging' && '--staging' || '' }}
-        run: |
-          touch artifact
-          uv run python -m sigstore $ENV_OPT sign --bundle artifact-rekor1.sigstore.json \
-            --identity-token "$(cat oidc-token.txt)" --rekor-version=1 artifact
-          jq -e '.messageSignature.messageDigest.algorithm == "SHA2_384"' artifact-rekor1.sigstore.json
+          if [[ $VERSION == current ]]; then
+            jq -e '.messageSignature.messageDigest.algorithm == "SHA2_384"' artifact-rekor1.sigstore.json
+          fi
           uv run python -m sigstore $ENV_OPT verify identity --verbose \
             --cert-identity "untrusted-sa@sigstore-conformance.iam.gserviceaccount.com" \
             --cert-oidc-issuer "https://accounts.google.com" \

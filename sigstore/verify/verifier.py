@@ -494,15 +494,14 @@ class Verifier:
                 f"Unsupported hashedrekord version {kind_version.version}"
             )
 
-        if isinstance(input_, Hashed):
-            if input_.algorithm != algorithm:
-                raise VerificationError(
-                    f"Expected an artifact digest using {algorithm.value}, "
-                    f"got {input_.algorithm.value}"
-                )
-            hashed_input = input_
-        else:
-            hashed_input = _digest(input_, algorithm)
+        hashed_input = (
+            input_ if isinstance(input_, Hashed) else _digest(input_, algorithm)
+        )
+        if hashed_input.algorithm != algorithm:
+            raise VerificationError(
+                f"Expected an artifact digest using {algorithm.value}, "
+                f"got {hashed_input.algorithm.value}"
+            )
 
         # The bundle digest must match the digest used for signature
         # verification. Rekor v1 bundles must also agree on the algorithm.

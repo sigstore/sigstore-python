@@ -53,7 +53,6 @@ from datetime import UTC, datetime
 from typing import IO
 
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from sigstore_models.common.v1 import HashAlgorithm, HashOutput, MessageSignature
 
@@ -74,6 +73,13 @@ from sigstore.models import Bundle, ClientTrustConfig, TrustedRoot
 from sigstore.oidc import ExpiredIdentity, IdentityToken
 
 _logger = logging.getLogger(__name__)
+
+
+def _signing_hash_algorithm(key: ec.EllipticCurvePrivateKey) -> HashAlgorithm:
+    # Fulcio CSRs and Rekor artifact signatures use the same curve/hash pairing.
+    if isinstance(key.curve, ec.SECP384R1):
+        return HashAlgorithm.SHA2_384
+    return HashAlgorithm.SHA2_256
 
 
 class Signer:
@@ -155,12 +161,7 @@ class Signer:
         if private_key is None:
             private_key = self._private_key
 
-        # Fulcio's CSR allowlist pairs P-384 with SHA-384.
-        csr_hash = (
-            hashes.SHA384()
-            if isinstance(private_key.curve, ec.SECP384R1)
-            else hashes.SHA256()
-        )
+        csr_hash = sigstore_hashes._hash_algorithm(_signing_hash_algorithm(private_key))
         return builder.sign(private_key, csr_hash)
 
     def _signing_cert(
@@ -275,18 +276,14 @@ class Signer:
         """
 
         private_key = self._private_key
-        # Rekor pairs P-384 with SHA-384 for artifact signatures.
-        algorithm = (
-            HashAlgorithm.SHA2_384
-            if isinstance(private_key.curve, ec.SECP384R1)
-            else HashAlgorithm.SHA2_256
+        algorithm = _signing_hash_algorithm(private_key)
+        hashed_input = (
+            input_
+            if isinstance(input_, sigstore_hashes.Hashed)
+            else _digest(input_, algorithm)
         )
-        if isinstance(input_, sigstore_hashes.Hashed):
-            if input_.algorithm != algorithm:
-                raise Error(f"Artifact signing requires a {algorithm.value} digest")
-            hashed_input = input_
-        else:
-            hashed_input = _digest(input_, algorithm)
+        if hashed_input.algorithm != algorithm:
+            raise Error(f"Artifact signing requires a {algorithm.value} digest")
 
         cert = self._signing_cert(private_key)
         artifact_signature = private_key.sign(

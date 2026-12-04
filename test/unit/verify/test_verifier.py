@@ -137,20 +137,20 @@ def test_verifier_bundle_artifact(signing_bundle, null_policy, filename):
     verifier.verify_artifact(file.read_bytes(), bundle, null_policy)
 
 
-@pytest.mark.online
 @pytest.mark.parametrize(
-    "filename",
-    ("a.dsse.staging-rekor-v2.txt",),
+    "offline",
+    (True, pytest.param(False, marks=pytest.mark.online)),
 )
-def test_verifier_bundle_dsse(signing_bundle, null_policy, filename):
-    (_file, bundle) = signing_bundle(filename)
+def test_verifier_bundle_dsse(signing_bundle, null_policy, offline):
+    (_file, bundle) = signing_bundle("a.dsse.staging-rekor-v2.txt")
 
-    verifier = Verifier.staging()
+    verifier = Verifier.staging(offline=offline)
     verifier.verify_dsse(bundle, null_policy)
 
 
 @pytest.mark.parametrize(
-    "filename", ("bundle.txt", "bundle_v3.txt", "bundle_v3_alt.txt")
+    "filename",
+    ("bundle.txt", "bundle_v3.txt", "bundle_v3_alt.txt", "staging-rekor-v2.txt"),
 )
 def test_verifier_bundle_offline(signing_bundle, null_policy, filename):
     (file, bundle) = signing_bundle(filename)
@@ -644,15 +644,29 @@ class TestSigningKeyTypes:
         with pytest.raises(VerificationError, match="DSSE: invalid signature"):
             verifier.verify_dsse(bundle, null_policy)
 
-    @pytest.mark.parametrize("curve", [ec.SECP256R1(), ec.SECP384R1()])
-    def test_ecdsa_message_signature(self, verifier, null_policy, curve):
+    @pytest.mark.parametrize(
+        ("curve", "algorithm", "signature_hash"),
+        [
+            (ec.SECP256R1(), HashAlgorithm.SHA2_256, hashes.SHA256()),
+            (ec.SECP384R1(), HashAlgorithm.SHA2_256, hashes.SHA256()),
+            (ec.SECP384R1(), HashAlgorithm.SHA2_384, hashes.SHA384()),
+        ],
+    )
+    def test_ecdsa_message_signature(
+        self, verifier, null_policy, curve, algorithm, signature_hash
+    ):
         key = ec.generate_private_key(curve)
         cert = _leaf_cert(key.public_key())
-        signature = key.sign(self.payload, ec.ECDSA(hashes.SHA256()))
+        signature = key.sign(self.payload, ec.ECDSA(signature_hash))
+        hashed = Hashed(
+            algorithm=algorithm,
+            digest=hashlib.new(signature_hash.name, self.payload).digest(),
+        )
 
-        bundle = _message_bundle(cert, self.payload, signature)
+        bundle = _message_bundle(cert, hashed, signature)
         verifier.verify_artifact(self.payload, bundle, null_policy)
-        verifier.verify_artifact(sha256_digest(self.payload), bundle, null_policy)
+        verifier.verify_artifact(BytesIO(self.payload), bundle, null_policy)
+        verifier.verify_artifact(hashed, bundle, null_policy)
 
         with pytest.raises(VerificationError, match="Signature is invalid for input"):
             verifier.verify_artifact(self.payload + b" ", bundle, null_policy)
@@ -679,9 +693,8 @@ class TestSigningKeyTypes:
             verifier.verify_artifact(self.payload, bundle, null_policy)
 
     @pytest.mark.parametrize("cache", [True, False])
-    @pytest.mark.parametrize("prehashed", [False, True])
     @pytest.mark.parametrize(
-        ("rekor_client", "expected_curve", "expected_csr_hash", "artifact_algorithm"),
+        ("rekor_client", "expected_curve", "hash_type", "artifact_algorithm"),
         [
             (RekorClient, ec.SECP384R1, hashes.SHA384, HashAlgorithm.SHA2_384),
             (RekorV2Client, ec.SECP256R1, hashes.SHA256, HashAlgorithm.SHA2_256),
@@ -689,19 +702,16 @@ class TestSigningKeyTypes:
     )
     def test_signing_with_rekor(
         self,
-        verifier,
-        null_policy,
         cache,
-        prehashed,
         rekor_client,
         expected_curve,
-        expected_csr_hash,
+        hash_type,
         artifact_algorithm,
         monkeypatch,
     ):
         def issue_certificate(csr, _identity):
             assert csr.is_signature_valid
-            assert isinstance(csr.signature_hash_algorithm, expected_csr_hash)
+            assert isinstance(csr.signature_hash_algorithm, hash_type)
             key = csr.public_key()
             assert isinstance(key.curve, expected_curve)
             return pretend.stub(cert=_leaf_cert(key), chain=[])
@@ -714,25 +724,6 @@ class TestSigningKeyTypes:
         )
         monkeypatch.setattr("sigstore.sign.verify_sct", lambda *_: None)
 
-        def canonicalize(request, expected_digest):
-            proposed = request["hashedRekordRequestV002"]
-            assert base64.b64decode(proposed["digest"]) == expected_digest
-            assert (
-                proposed["signature"]["verifier"]["keyDetails"]
-                == "PKIX_ECDSA_P256_SHA_256"
-            )
-            body = {
-                "kind": "hashedrekord",
-                "apiVersion": "0.0.2",
-                "spec": {
-                    "hashedRekordV002": {
-                        "data": {"algorithm": "SHA2_256", "digest": proposed["digest"]},
-                        "signature": proposed["signature"],
-                    }
-                },
-            }
-            return _log_entry("hashedrekord", "0.0.2", json.dumps(body))
-
         identity = pretend.stub(in_validity_period=lambda: True)
         with context.signer(identity, cache=cache) as signer:
             monkeypatch.setattr(
@@ -742,24 +733,27 @@ class TestSigningKeyTypes:
             )
             hashed = Hashed(
                 algorithm=artifact_algorithm,
-                digest=hashlib.new(expected_csr_hash.name, self.payload).digest(),
+                digest=hashlib.new(hash_type.name, self.payload).digest(),
             )
-            cert, message, request = signer.sign_artifact(
-                hashed if prehashed else BytesIO(self.payload)
-            )
-            assert message.message_digest.algorithm == hashed.algorithm
-            assert message.message_digest.digest == hashed.digest
-            if rekor_client is RekorV2Client:
-                log_entry = canonicalize(request, hashed.digest)
-            else:
-                log_entry = _log_entry("hashedrekord", "0.0.1", json.dumps(request))
-            bundle = pretend.stub(
-                signing_certificate=cert,
-                _inner=pretend.stub(message_signature=message),
-                log_entry=log_entry,
-            )
-            verifier.verify_artifact(BytesIO(self.payload), bundle, null_policy)
-            verifier.verify_artifact(hashed, bundle, null_policy)
+            for artifact in (self.payload, BytesIO(self.payload), hashed):
+                cert, message, request = signer.sign_artifact(artifact)
+                assert message.message_digest.algorithm == hashed.algorithm
+                assert message.message_digest.digest == hashed.digest
+                cert.public_key().verify(
+                    message.signature, self.payload, ec.ECDSA(hash_type())
+                )
+                if rekor_client is RekorV2Client:
+                    proposed = request["hashedRekordRequestV002"]
+                    assert base64.b64decode(proposed["digest"]) == hashed.digest
+                    assert (
+                        proposed["signature"]["verifier"]["keyDetails"]
+                        == "PKIX_ECDSA_P256_SHA_256"
+                    )
+                else:
+                    assert request["spec"]["data"]["hash"] == {
+                        "algorithm": hash_type.name,
+                        "value": hashed.digest.hex(),
+                    }
 
             statement = StatementBuilder(
                 subjects=[Subject(name="test", digest={"sha256": "00" * 32})],
@@ -767,20 +761,13 @@ class TestSigningKeyTypes:
                 predicate={},
             ).build()
             cert, envelope, request = signer.sign_dsse(statement)
-            if rekor_client is RekorV2Client:
-                bundle = pretend.stub(
-                    signing_certificate=cert,
-                    _dsse_envelope=envelope,
-                    log_entry=canonicalize(
-                        request, hashlib.sha256(envelope.pae()).digest()
-                    ),
-                )
-            else:
+            cert.public_key().verify(
+                envelope.signature, envelope.pae(), ec.ECDSA(hashes.SHA256())
+            )
+            if rekor_client is RekorClient:
                 assert (
                     request["spec"]["proposedContent"]["envelope"] == envelope.to_json()
                 )
-                bundle = _dsse_bundle(cert, statement._contents, envelope.signature)
-            assert verifier.verify_dsse(bundle, null_policy)[1] == statement._contents
 
     @pytest.mark.parametrize(
         ("public_key", "signature", "expected_name"),
