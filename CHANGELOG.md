@@ -21,6 +21,11 @@ All versions prior to 0.9.0 are untracked.
 
 ### Fixed
 
+* `policy.Identity` now verifies the OIDC issuer from the `OIDCIssuerV2`
+  extension (`1.3.6.1.4.1.57264.1.8`, a DER-encoded UTF8String), falling
+  back to the legacy `OIDCIssuer` extension (`1.3.6.1.4.1.57264.1.1`) when
+  it is absent. When both extensions are present, both must match.
+
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
 
