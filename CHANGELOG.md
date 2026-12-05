@@ -23,6 +23,9 @@ All versions prior to 0.9.0 are untracked.
 
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
+* `Identity` policies now DER-decode Fulcio `OtherName` SANs, so they match
+  the identity string instead of raw DER bytes
+  ([#2006](https://github.com/sigstore/sigstore-python/issues/2006)).
 
 ## [4.6.0]
 

@@ -466,7 +466,7 @@ class Identity:
         all_sans.update(san_ext.get_values_for_type(UniformResourceIdentifier))
         all_sans.update(
             [
-                on.value.decode()
+                asn1.decode_der(str, on.value)
                 for on in san_ext.get_values_for_type(OtherName)
                 if on.type_id == _OTHERNAME_OID
             ]

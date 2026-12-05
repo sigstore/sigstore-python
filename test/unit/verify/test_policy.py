@@ -12,11 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import datetime
 import re
 
 import pretend
 import pytest
+from cryptography import x509
+from cryptography.hazmat import asn1
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509 import ExtensionNotFound
+from cryptography.x509.oid import NameOID
 
 from sigstore.errors import VerificationError
 from sigstore.verify import policy
@@ -137,6 +143,23 @@ class TestAllOf:
         policy_.verify(bundle.signing_certificate)
 
 
+def _cert_with_sans(sans: list[x509.GeneralName]) -> x509.Certificate:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test")])
+    now = datetime.datetime.now(datetime.UTC)
+    return (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(minutes=10))
+        .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+
+
 class TestIdentity:
     def test_fails_no_san_match(self, signing_bundle):
         _, bundle = signing_bundle("bundle.txt")
@@ -150,6 +173,36 @@ class TestIdentity:
             match="Certificate's SANs do not match",
         ):
             policy_.verify(bundle.signing_certificate)
+
+    @pytest.mark.parametrize(
+        ("san", "identity"),
+        [
+            (x509.RFC822Name("user@example.com"), "user@example.com"),
+            (
+                x509.UniformResourceIdentifier("https://example.com/w@refs/main"),
+                "https://example.com/w@refs/main",
+            ),
+            (
+                x509.OtherName(
+                    x509.ObjectIdentifier("1.3.6.1.4.1.57264.1.7"),
+                    asn1.encode_der("https://example.com/w@refs/main"),
+                ),
+                "https://example.com/w@refs/main",
+            ),
+        ],
+    )
+    def test_succeeds_san_types(self, san, identity):
+        policy.Identity(identity=identity).verify(_cert_with_sans([san]))
+
+    def test_othername_with_other_oid_ignored(self):
+        other = x509.OtherName(
+            x509.ObjectIdentifier("1.3.6.1.4.1.57264.1.99"),
+            asn1.encode_der("user@example.com"),
+        )
+        cert = _cert_with_sans([other])
+
+        with pytest.raises(VerificationError, match="Certificate's SANs do not match"):
+            policy.Identity(identity="user@example.com").verify(cert)
 
 
 class TestSingleExtPolicy:
