@@ -12,14 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import datetime
 import re
 
 import pretend
 import pytest
+from cryptography import x509
+from cryptography.hazmat import asn1
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509 import ExtensionNotFound
 
 from sigstore.errors import VerificationError
 from sigstore.verify import policy
+
+_IDENTITY = "signer@example.com"
+_ISSUER = "https://example.com/issuer"
+_OTHER_ISSUER = "https://example.com/other"
 
 
 class TestVerificationPolicy:
@@ -115,7 +124,7 @@ class TestAllOf:
 
         with pytest.raises(
             VerificationError,
-            match="Certificate's OIDCIssuer does not match",
+            match=r"Certificate's OIDCIssuer(V2)? does not match",
         ):
             policy_.verify(bundle.signing_certificate)
 
@@ -137,6 +146,48 @@ class TestAllOf:
         policy_.verify(bundle.signing_certificate)
 
 
+def _certificate(
+    *,
+    identity: str = _IDENTITY,
+    v1_issuer: str | None = None,
+    v2_issuer: str | None = None,
+) -> x509.Certificate:
+    """
+    Build a leaf certificate with the given SAN and optional OIDC issuer extensions.
+    """
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    not_before = datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([]))
+        .issuer_name(
+            x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "test-issuer")])
+        )
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(not_before)
+        .not_valid_after(not_before + datetime.timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.RFC822Name(identity)]),
+            critical=False,
+        )
+    )
+    if v1_issuer is not None:
+        builder = builder.add_extension(
+            x509.UnrecognizedExtension(policy.OIDCIssuer.oid, v1_issuer.encode()),
+            critical=False,
+        )
+    if v2_issuer is not None:
+        builder = builder.add_extension(
+            x509.UnrecognizedExtension(
+                policy.OIDCIssuerV2.oid, asn1.encode_der(v2_issuer)
+            ),
+            critical=False,
+        )
+    return builder.sign(key, hashes.SHA256())
+
+
 class TestIdentity:
     def test_fails_no_san_match(self, signing_bundle):
         _, bundle = signing_bundle("bundle.txt")
@@ -150,6 +201,38 @@ class TestIdentity:
             match="Certificate's SANs do not match",
         ):
             policy_.verify(bundle.signing_certificate)
+
+    @pytest.mark.parametrize(
+        ("v1_issuer", "v2_issuer"),
+        [
+            pytest.param(_ISSUER, None, id="v1-only"),
+            pytest.param(None, _ISSUER, id="v2-only"),
+            pytest.param(_ISSUER, _ISSUER, id="both"),
+        ],
+    )
+    def test_accepts_matching_issuer(self, v1_issuer, v2_issuer):
+        cert = _certificate(v1_issuer=v1_issuer, v2_issuer=v2_issuer)
+
+        policy.Identity(identity=_IDENTITY, issuer=_ISSUER).verify(cert)
+
+    @pytest.mark.parametrize(
+        ("v1_issuer", "v2_issuer"),
+        [
+            pytest.param(_OTHER_ISSUER, None, id="v1-only"),
+            pytest.param(None, _OTHER_ISSUER, id="v2-only"),
+            pytest.param(_OTHER_ISSUER, _OTHER_ISSUER, id="both"),
+            pytest.param(_ISSUER, _OTHER_ISSUER, id="v2-disagrees"),
+            pytest.param(_OTHER_ISSUER, _ISSUER, id="v1-disagrees"),
+        ],
+    )
+    def test_rejects_mismatched_issuer(self, v1_issuer, v2_issuer):
+        cert = _certificate(v1_issuer=v1_issuer, v2_issuer=v2_issuer)
+
+        with pytest.raises(
+            VerificationError,
+            match=r"Certificate's OIDCIssuer(V2)? does not match",
+        ):
+            policy.Identity(identity=_IDENTITY, issuer=_ISSUER).verify(cert)
 
 
 class TestSingleExtPolicy:

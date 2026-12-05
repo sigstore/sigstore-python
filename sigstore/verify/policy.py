@@ -429,17 +429,68 @@ class UnsafeNoOp:
         )
 
 
+def _x509_extension_present(cert: Certificate, oid: ObjectIdentifier) -> bool:
+    """
+    Return whether `cert` contains an extension with `oid`.
+    """
+
+    try:
+        cert.extensions.get_extension_for_oid(oid)
+    except ExtensionNotFound:
+        return False
+    return True
+
+
+class _OIDCIssuer:
+    """
+    Verifies the certificate's OIDC issuer.
+
+    The issuer is taken from `OIDCIssuerV2` (`1.3.6.1.4.1.57264.1.8`), whose
+    value is a DER-encoded UTF8String. When that extension is absent,
+    verification falls back to the legacy `OIDCIssuer` extension
+    (`1.3.6.1.4.1.57264.1.1`). If both extensions are present, both must match.
+    """
+
+    def __init__(self, issuer: str) -> None:
+        """
+        Create a policy that expects `issuer` in the certificate's issuer extensions.
+        """
+
+        self._v2 = OIDCIssuerV2(issuer)
+        self._v1 = OIDCIssuer(issuer)
+
+    def verify(self, cert: Certificate) -> None:
+        """
+        Verify `cert` against the policy.
+
+        Raises `VerificationError` on failure.
+        """
+
+        if _x509_extension_present(cert, self._v2.oid):
+            self._v2.verify(cert)
+            # Both extensions are checked when a certificate carries the
+            # deprecated value alongside the current one.
+            if _x509_extension_present(cert, self._v1.oid):
+                self._v1.verify(cert)
+            return
+
+        self._v1.verify(cert)
+
+
 class Identity:
     """
     Verifies the certificate's "identity", corresponding to the X.509v3 SAN.
 
     Identities can be verified modulo an OIDC issuer, to prevent an unexpected
-    issuer from offering a particular identity.
+    issuer from offering a particular identity. The issuer is read from the
+    `OIDCIssuerV2` extension (`1.3.6.1.4.1.57264.1.8`) when present, falling
+    back to the legacy `OIDCIssuer` extension (`1.3.6.1.4.1.57264.1.1`).
+    If both extensions are present, both must match.
 
     Supported SAN types include emails, URIs, and Sigstore-specific "other names".
     """
 
-    _issuer: OIDCIssuer | None
+    _issuer: _OIDCIssuer | None
 
     def __init__(self, *, identity: str, issuer: str | None = None):
         """
@@ -448,7 +499,7 @@ class Identity:
 
         self._identity = identity
         if issuer:
-            self._issuer = OIDCIssuer(issuer)
+            self._issuer = _OIDCIssuer(issuer)
         else:
             self._issuer = None
 
