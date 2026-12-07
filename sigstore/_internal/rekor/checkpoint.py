@@ -88,7 +88,10 @@ class LogCheckpoint(BaseModel):
         ):
             raise VerificationError("malformed LogCheckpoint: invalid log size")
 
-        log_size = int(lines[1])
+        try:
+            log_size = int(lines[1])
+        except ValueError:
+            raise VerificationError("malformed LogCheckpoint: invalid log size")
 
         try:
             root_hash = base64.b64decode(lines[2], validate=True).hex()

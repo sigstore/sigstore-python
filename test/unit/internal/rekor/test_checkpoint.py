@@ -46,7 +46,9 @@ class TestLogCheckpoint:
         with pytest.raises(VerificationError, match="too few items"):
             LogCheckpoint.from_text("rekor.example - 123\n42\n")
 
-    @pytest.mark.parametrize("bad_size", ["NOTANINT", "-5", "+42", "042", " 42"])
+    @pytest.mark.parametrize(
+        "bad_size", ["NOTANINT", "-5", "+42", "042", " 42", "9" * 5000]
+    )
     def test_from_text_invalid_log_size(self, bad_size):
         # A non-canonical or non-integer log size must surface as a VerificationError
         # rather than being accepted or leaking a raw ValueError.
@@ -68,6 +70,20 @@ class TestLogCheckpoint:
 
 
 class TestSignedNote:
+    def test_from_text_multiple_signatures(self):
+        sig1 = base64.b64encode(b"\x01\x02\x03\x04sig1").decode()
+        sig2 = base64.b64encode(b"\x05\x06\x07\x08sig2").decode()
+        text = (
+            f"origin\n42\nAAAA\n\n"
+            f"\u2014 rekor.example {sig1}\n"
+            f"\u2014 witness.example {sig2}\n"
+        )
+        note = SignedNote.from_text(text)
+        assert [s.name for s in note.signatures] == [
+            "rekor.example",
+            "witness.example",
+        ]
+
     def test_from_text_rejects_malformed_signature_line(self):
         valid_sig = base64.b64encode(b"\x01\x02\x03\x04sig").decode()
         text = f"origin\n42\nAAAA\n\ngarbage line\n\u2014 rekor.example {valid_sig}\n"
