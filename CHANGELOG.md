@@ -21,6 +21,9 @@ All versions prior to 0.9.0 are untracked.
 
 ### Fixed
 
+* Rekor checkpoint verification now checks that the signed checkpoint's tree
+  size matches the inclusion proof's `tree_size`, and rejects malformed
+  checkpoint headers or signature lines.
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
 

@@ -81,13 +81,17 @@ class LogCheckpoint(BaseModel):
         if len(origin) == 0:
             raise VerificationError("malformed LogCheckpoint: empty origin")
 
-        try:
-            log_size = int(lines[1])
-        except ValueError:
+        if (
+            not lines[1].isascii()
+            or not lines[1].isdigit()
+            or (len(lines[1]) > 1 and lines[1].startswith("0"))
+        ):
             raise VerificationError("malformed LogCheckpoint: invalid log size")
 
+        log_size = int(lines[1])
+
         try:
-            root_hash = base64.b64decode(lines[2]).hex()
+            root_hash = base64.b64decode(lines[2], validate=True).hex()
         except binascii.Error:
             raise VerificationError("malformed LogCheckpoint: invalid root hash")
 
@@ -153,21 +157,31 @@ class SignedNote:
                 "malformed Note: data section must end with newline"
             )
 
-        sig_parser = re.compile(r"\u2014 (\S+) (\S+)\n")
+        sig_parser = re.compile(r"\u2014 (\S+) (\S+)")
         signatures: list[RekorSignature] = []
-        for name, signature in re.findall(sig_parser, data):
-            signature_bytes: bytes = base64.b64decode(signature)
+        for line in data[:-1].split("\n"):
+            match = sig_parser.fullmatch(line)
+            if match is None:
+                raise VerificationError("malformed Note: invalid signature line")
+
+            name, raw_signature = match.groups()
+            try:
+                signature_bytes: bytes = base64.b64decode(raw_signature, validate=True)
+            except binascii.Error:
+                raise VerificationError("malformed Note: invalid signature encoding")
+
             if len(signature_bytes) < 5:
                 raise VerificationError(
                     "malformed Note: signature contains too few bytes"
                 )
 
-            signature = RekorSignature(
-                name=name,
-                sig_hash=struct.unpack(">4s", signature_bytes[0:4])[0],
-                signature=base64.b64encode(signature_bytes[4:]),
+            signatures.append(
+                RekorSignature(
+                    name=name,
+                    sig_hash=struct.unpack(">4s", signature_bytes[0:4])[0],
+                    signature=base64.b64encode(signature_bytes[4:]),
+                )
             )
-            signatures.append(signature)
 
         return cls(note=header, signatures=signatures)
 
@@ -224,20 +238,28 @@ def verify_checkpoint(rekor_keyring: RekorKeyring, entry: TransparencyLogEntry) 
     if inclusion_proof.checkpoint is None:
         raise VerificationError("Inclusion proof does not contain a checkpoint")
 
-    # verification occurs in two stages:
+    # verification occurs in three stages:
     # 1) verify the signature on the checkpoint
-    # 2) verify the root hash in the checkpoint matches the root hash from the inclusion proof.
+    # 2) verify the tree size in the checkpoint matches the inclusion proof's tree size
+    # 3) verify the root hash in the checkpoint matches the root hash from the inclusion proof.
     signed_checkpoint = SignedCheckpoint.from_text(inclusion_proof.checkpoint.envelope)
     signed_checkpoint.signed_note.verify(
         rekor_keyring,
         KeyID(entry._inner.log_id.key_id),
     )
 
+    checkpoint_size = signed_checkpoint.checkpoint.log_size
+    if checkpoint_size != inclusion_proof.tree_size:
+        raise VerificationError(
+            "Inclusion proof contains invalid tree size: "
+            f"expected {checkpoint_size}, got {inclusion_proof.tree_size}"
+        )
+
     checkpoint_hash = signed_checkpoint.checkpoint.log_hash
     root_hash = inclusion_proof.root_hash.hex()
 
     if checkpoint_hash != root_hash:
         raise VerificationError(
-            "Inclusion proof contains invalid root hash signature: ",
-            f"expected {checkpoint_hash} got {root_hash}",
+            "Inclusion proof contains invalid root hash signature: "
+            f"expected {checkpoint_hash} got {root_hash}"
         )
