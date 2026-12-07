@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import re
 import struct
 import typing
@@ -33,6 +34,19 @@ from sigstore.errors import VerificationError
 if typing.TYPE_CHECKING:
     from sigstore._internal.trust import RekorKeyring
     from sigstore.models import TransparencyLogEntry
+
+_SHA256_DIGEST_SIZE = hashlib.sha256().digest_size
+
+
+def _b64decode_canonical(raw: str, error_msg: str) -> bytes:
+    """Decode canonical standard Base64 without ignoring non-zero padding bits."""
+    try:
+        decoded = base64.b64decode(raw, validate=True)
+    except binascii.Error:
+        raise VerificationError(error_msg)
+    if base64.b64encode(decoded).decode() != raw:
+        raise VerificationError(error_msg)
+    return decoded
 
 
 @dataclass(frozen=True)
@@ -73,12 +87,12 @@ class LogCheckpoint(BaseModel):
         Serialize from the text header ("note") of a SignedNote.
         """
 
-        lines = text.strip().split("\n")
+        lines = text.removesuffix("\n").split("\n")
         if len(lines) < 3:
             raise VerificationError("malformed LogCheckpoint: too few items in header")
 
         origin = lines[0]
-        if len(origin) == 0:
+        if len(origin) == 0 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in origin):
             raise VerificationError("malformed LogCheckpoint: empty origin")
 
         if (
@@ -93,10 +107,12 @@ class LogCheckpoint(BaseModel):
         except ValueError:
             raise VerificationError("malformed LogCheckpoint: invalid log size")
 
-        try:
-            root_hash = base64.b64decode(lines[2], validate=True).hex()
-        except binascii.Error:
+        root_hash_bytes = _b64decode_canonical(
+            lines[2], "malformed LogCheckpoint: invalid root hash"
+        )
+        if len(root_hash_bytes) != _SHA256_DIGEST_SIZE:
             raise VerificationError("malformed LogCheckpoint: invalid root hash")
+        root_hash = root_hash_bytes.hex()
 
         return LogCheckpoint(
             origin=origin,
@@ -168,10 +184,12 @@ class SignedNote:
                 raise VerificationError("malformed Note: invalid signature line")
 
             name, raw_signature = match.groups()
-            try:
-                signature_bytes: bytes = base64.b64decode(raw_signature, validate=True)
-            except binascii.Error:
-                raise VerificationError("malformed Note: invalid signature encoding")
+            if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
+                raise VerificationError("malformed Note: invalid signature line")
+
+            signature_bytes = _b64decode_canonical(
+                raw_signature, "malformed Note: invalid signature encoding"
+            )
 
             if len(signature_bytes) < 5:
                 raise VerificationError(
@@ -256,6 +274,12 @@ def verify_checkpoint(rekor_keyring: RekorKeyring, entry: TransparencyLogEntry) 
         raise VerificationError(
             "Inclusion proof contains invalid tree size: "
             f"expected {checkpoint_size}, got {inclusion_proof.tree_size}"
+        )
+
+    if checkpoint_size <= 0 or not (0 <= inclusion_proof.log_index < checkpoint_size):
+        raise VerificationError(
+            "Inclusion proof contains out-of-bounds log index: "
+            f"got {inclusion_proof.log_index} for tree size {checkpoint_size}"
         )
 
     checkpoint_hash = signed_checkpoint.checkpoint.log_hash

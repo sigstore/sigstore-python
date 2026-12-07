@@ -46,6 +46,11 @@ class TestLogCheckpoint:
         with pytest.raises(VerificationError, match="too few items"):
             LogCheckpoint.from_text("rekor.example - 123\n42\n")
 
+    def test_from_text_rejects_leading_blank_line(self):
+        root_hash = base64.b64encode(b"\x00" * 32).decode()
+        with pytest.raises(VerificationError, match="empty origin"):
+            LogCheckpoint.from_text(f"\nrekor.example - 123\n42\n{root_hash}\n")
+
     @pytest.mark.parametrize(
         "bad_size", ["NOTANINT", "-5", "+42", "042", " 42", "9" * 5000]
     )
@@ -61,6 +66,9 @@ class TestLogCheckpoint:
         [
             "!!!notbase64!!!",
             "A" * 20 + "!!!" + "A" * 23 + "=",
+            "",
+            "AAAA",
+            "A" * 42 + "B=",
         ],
     )
     def test_from_text_invalid_root_hash(self, bad_hash):
@@ -94,7 +102,13 @@ class TestSignedNote:
         with pytest.raises(VerificationError, match="invalid signature line"):
             SignedNote.from_text("origin\n42\nAAAA\n\n\n")
 
-    @pytest.mark.parametrize("bad_sig", ["AAAAA", "!!!==="])
+    def test_from_text_rejects_control_char_in_signer_name(self):
+        valid_sig = base64.b64encode(b"\x01\x02\x03\x04sig").decode()
+        text = f"origin\n42\nAAAA\n\n\u2014 rekor\x1b.example {valid_sig}\n"
+        with pytest.raises(VerificationError, match="invalid signature line"):
+            SignedNote.from_text(text)
+
+    @pytest.mark.parametrize("bad_sig", ["AAAAA", "!!!===", "AAAAAAAAAB=="])
     def test_from_text_rejects_invalid_signature_encoding(self, bad_sig):
         text = f"origin\n42\nAAAA\n\n\u2014 rekor.example {bad_sig}\n"
         with pytest.raises(VerificationError, match="invalid signature encoding"):
@@ -159,3 +173,20 @@ class TestVerifyCheckpoint:
             verify_checkpoint(keyring, bundle.log_entry)
 
         assert len(exc_info.value.args) == 1
+
+    @pytest.mark.parametrize("bad_index", [-1, 7376159])
+    def test_verify_checkpoint_rejects_out_of_bounds_log_index(
+        self, signing_bundle, tuf_asset, bad_index
+    ):
+        _, bundle = signing_bundle("bundle.txt")
+        trusted_root = TrustedRoot.from_file(
+            str(tuf_asset.target_path("trusted_root.json"))
+        )
+        keyring = trusted_root.rekor_keyring(KeyringPurpose.VERIFY)
+        bundle.log_entry._inner.inclusion_proof.log_index = bad_index
+
+        with pytest.raises(
+            VerificationError,
+            match="Inclusion proof contains out-of-bounds log index",
+        ):
+            verify_checkpoint(keyring, bundle.log_entry)
