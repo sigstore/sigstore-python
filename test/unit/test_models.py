@@ -151,6 +151,27 @@ class TestBundle:
         ):
             signing_bundle("bundle_no_cert_v1.txt")
 
+    @pytest.mark.parametrize("raw_bytes", ["", "AA==", "MAA=", "bm90IGEgY2VydA=="])
+    def test_invalid_certificate_v3(self, asset, raw_bytes):
+        bundle = json.loads(asset("bundle_v3.txt.sigstore").read_text())
+        bundle["verificationMaterial"]["certificate"]["rawBytes"] = raw_bytes
+
+        with pytest.raises(InvalidBundle, match="invalid certificate in bundle"):
+            Bundle.from_json(json.dumps(bundle))
+
+    @pytest.mark.parametrize("position", [0, 1])
+    @pytest.mark.parametrize("raw_bytes", ["", "AA==", "MAA=", "bm90IGEgY2VydA=="])
+    def test_invalid_certificate_chain(self, asset, position, raw_bytes):
+        bundle = json.loads(asset("bundle.txt.sigstore").read_text())
+        certificates = bundle["verificationMaterial"]["x509CertificateChain"][
+            "certificates"
+        ]
+        # Either replace the leaf, or add a malformed certificate after it.
+        certificates[position:] = [{"rawBytes": raw_bytes}]
+
+        with pytest.raises(InvalidBundle, match="invalid certificate in bundle"):
+            Bundle.from_json(json.dumps(bundle))
+
     def test_invalid_no_log_entry(self, signing_bundle):
         with pytest.raises(
             InvalidBundle, match="expected exactly one log entry in bundle"

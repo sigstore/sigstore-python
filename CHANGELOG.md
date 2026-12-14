@@ -24,6 +24,10 @@ All versions prior to 0.9.0 are untracked.
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
 
+* `Bundle.from_json` now raises `InvalidBundle`, rather than a bare `ValueError`,
+  for a bundle whose signing certificate (or any certificate in a v0.1/v0.2
+  certificate chain) can't be parsed.
+
 ## [4.6.0]
 
 ### Added

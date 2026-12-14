@@ -407,9 +407,12 @@ class Bundle:
             if not self._inner.verification_material.certificate:
                 raise InvalidBundle("expected certificate in bundle")
 
-            leaf_cert = load_der_x509_certificate(
-                self._inner.verification_material.certificate.raw_bytes
-            )
+            try:
+                leaf_cert = load_der_x509_certificate(
+                    self._inner.verification_material.certificate.raw_bytes
+                )
+            except ValueError as exc:
+                raise InvalidBundle(f"invalid certificate in bundle: {exc}")
         else:
             # In older bundles, there is an entire pool (misleadingly called
             # a chain) of certificates, the first of which is the signing
@@ -429,9 +432,13 @@ class Bundle:
             # We expect some old bundles to violate the rules around root
             # and intermediate CAs, so we issue warnings and not hard errors
             # in those cases.
-            leaf_cert, *chain_certs = (
-                load_der_x509_certificate(cert.raw_bytes) for cert in chain.certificates
-            )
+            try:
+                leaf_cert, *chain_certs = (
+                    load_der_x509_certificate(cert.raw_bytes)
+                    for cert in chain.certificates
+                )
+            except ValueError as exc:
+                raise InvalidBundle(f"invalid certificate in bundle: {exc}")
             if not cert_is_leaf(leaf_cert):
                 raise InvalidBundle(
                     "bundle contains an invalid leaf or non-leaf certificate in the leaf position"
