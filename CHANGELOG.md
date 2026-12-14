@@ -21,6 +21,8 @@ All versions prior to 0.9.0 are untracked.
 
 ### Fixed
 
+* The OAuth redirect server now closes its listening socket when the
+  flow finishes, fixing a `ResourceWarning` for the unclosed socket.
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
 
