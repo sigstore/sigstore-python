@@ -132,6 +132,7 @@ class _OAuthFlow:
         traceback: TracebackType | None,
     ) -> None:
         self._server.shutdown()
+        self._server.server_close()
         self._server_thread.join()
 
 
