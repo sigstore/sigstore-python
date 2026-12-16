@@ -440,6 +440,7 @@ class Identity:
     """
 
     _issuer: OIDCIssuer | None
+    _issuer_v2: OIDCIssuerV2 | None
 
     def __init__(self, *, identity: str, issuer: str | None = None):
         """
@@ -449,16 +450,52 @@ class Identity:
         self._identity = identity
         if issuer:
             self._issuer = OIDCIssuer(issuer)
+            self._issuer_v2 = OIDCIssuerV2(issuer)
         else:
             self._issuer = None
+            self._issuer_v2 = None
+
+    def _verify_issuer(self, cert: Certificate) -> None:
+        """
+        Verify the certificate's OIDC issuer extension(s).
+
+        Checks `OIDCIssuerV2` (`1.3.6.1.4.1.57264.1.8`) and legacy `OIDCIssuer`
+        (`1.3.6.1.4.1.57264.1.1`): at least one must be present, and every
+        present issuer extension must match the expected issuer.
+        """
+        if self._issuer is None or self._issuer_v2 is None:
+            return
+
+        has_v2 = True
+        try:
+            cert.extensions.get_extension_for_oid(_OIDC_ISSUER_V2_OID)
+        except ExtensionNotFound:
+            has_v2 = False
+
+        has_v1 = True
+        try:
+            cert.extensions.get_extension_for_oid(_OIDC_ISSUER_OID)
+        except ExtensionNotFound:
+            has_v1 = False
+
+        if not has_v2 and not has_v1:
+            raise VerificationError(
+                "Certificate does not contain an OIDC issuer extension "
+                f"(expected {_OIDC_ISSUER_V2_OID.dotted_string} or "
+                f"{_OIDC_ISSUER_OID.dotted_string})"
+            )
+
+        if has_v2:
+            self._issuer_v2.verify(cert)
+        if has_v1:
+            self._issuer.verify(cert)
 
     def verify(self, cert: Certificate) -> None:
         """
         Verify `cert` against the policy.
         """
 
-        if self._issuer:
-            self._issuer.verify(cert)
+        self._verify_issuer(cert)
 
         # Build a set of all valid identities.
         san_ext = cert.extensions.get_extension_for_class(SubjectAlternativeName).value

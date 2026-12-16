@@ -21,6 +21,11 @@ All versions prior to 0.9.0 are untracked.
 
 ### Fixed
 
+* `sigstore.verify.policy.Identity` now checks the `OIDCIssuerV2`
+  (`1.3.6.1.4.1.57264.1.8`) certificate extension in addition to legacy
+  `OIDCIssuer` (`1.3.6.1.4.1.57264.1.1`), accepting certificates with either
+  extension and cross-checking both when both are present
+  ([#2005](https://github.com/sigstore/sigstore-python/issues/2005)).
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
 
