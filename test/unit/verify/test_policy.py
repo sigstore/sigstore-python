@@ -12,14 +12,61 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import datetime
 import re
 
 import pretend
 import pytest
+from cryptography import x509
+from cryptography.hazmat import asn1
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509 import ExtensionNotFound
+from cryptography.x509.oid import NameOID
 
 from sigstore.errors import VerificationError
 from sigstore.verify import policy
+
+
+def _make_cert(
+    *,
+    email: str = "foo@example.com",
+    issuer_v1: str | None = None,
+    issuer_v2: str | None = None,
+) -> x509.Certificate:
+    key = ec.generate_private_key(ec.SECP256R1())
+    now = datetime.datetime.now(datetime.UTC)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test-cert")])
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(minutes=5))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.RFC822Name(email)]),
+            critical=False,
+        )
+    )
+    if issuer_v1 is not None:
+        builder = builder.add_extension(
+            x509.UnrecognizedExtension(
+                policy._OIDC_ISSUER_OID,
+                issuer_v1.encode(),
+            ),
+            critical=False,
+        )
+    if issuer_v2 is not None:
+        builder = builder.add_extension(
+            x509.UnrecognizedExtension(
+                policy._OIDC_ISSUER_V2_OID,
+                asn1.encode_der(issuer_v2),
+            ),
+            critical=False,
+        )
+    return builder.sign(key, hashes.SHA256())
 
 
 class TestVerificationPolicy:
@@ -95,7 +142,8 @@ class TestAllOf:
         )
 
         reason = re.escape(
-            "Certificate does not contain OIDCIssuer (1.3.6.1.4.1.57264.1.1) extension"
+            "Certificate does not contain an OIDC issuer extension "
+            "(expected 1.3.6.1.4.1.57264.1.8 or 1.3.6.1.4.1.57264.1.1)"
         )
         with pytest.raises(VerificationError, match=reason):
             policy_.verify(cert_)
@@ -115,7 +163,7 @@ class TestAllOf:
 
         with pytest.raises(
             VerificationError,
-            match="Certificate's OIDCIssuer does not match",
+            match="Certificate's OIDCIssuerV2 does not match",
         ):
             policy_.verify(bundle.signing_certificate)
 
@@ -150,6 +198,120 @@ class TestIdentity:
             match="Certificate's SANs do not match",
         ):
             policy_.verify(bundle.signing_certificate)
+
+    def test_succeeds_without_issuer(self):
+        cert = _make_cert(email="foo@example.com")
+        policy_ = policy.Identity(identity="foo@example.com")
+        policy_.verify(cert)
+
+    def test_fails_no_issuer_extensions(self):
+        cert = _make_cert(email="foo@example.com")
+        policy_ = policy.Identity(
+            identity="foo@example.com",
+            issuer="https://accounts.google.com",
+        )
+        reason = re.escape(
+            "Certificate does not contain an OIDC issuer extension "
+            "(expected 1.3.6.1.4.1.57264.1.8 or 1.3.6.1.4.1.57264.1.1)"
+        )
+        with pytest.raises(VerificationError, match=reason):
+            policy_.verify(cert)
+
+    def test_v2_only_succeeds(self):
+        cert = _make_cert(
+            email="foo@example.com",
+            issuer_v2="https://accounts.google.com",
+        )
+        policy_ = policy.Identity(
+            identity="foo@example.com",
+            issuer="https://accounts.google.com",
+        )
+        policy_.verify(cert)
+
+    def test_v2_only_mismatch_fails(self):
+        cert = _make_cert(
+            email="foo@example.com",
+            issuer_v2="https://evil.example.com",
+        )
+        policy_ = policy.Identity(
+            identity="foo@example.com",
+            issuer="https://accounts.google.com",
+        )
+        with pytest.raises(
+            VerificationError,
+            match="Certificate's OIDCIssuerV2 does not match",
+        ):
+            policy_.verify(cert)
+
+    def test_v1_only_succeeds(self):
+        cert = _make_cert(
+            email="foo@example.com",
+            issuer_v1="https://accounts.google.com",
+        )
+        policy_ = policy.Identity(
+            identity="foo@example.com",
+            issuer="https://accounts.google.com",
+        )
+        policy_.verify(cert)
+
+    def test_v1_only_mismatch_fails(self):
+        cert = _make_cert(
+            email="foo@example.com",
+            issuer_v1="https://evil.example.com",
+        )
+        policy_ = policy.Identity(
+            identity="foo@example.com",
+            issuer="https://accounts.google.com",
+        )
+        with pytest.raises(
+            VerificationError,
+            match="Certificate's OIDCIssuer does not match",
+        ):
+            policy_.verify(cert)
+
+    def test_both_match_succeeds(self):
+        cert = _make_cert(
+            email="foo@example.com",
+            issuer_v1="https://accounts.google.com",
+            issuer_v2="https://accounts.google.com",
+        )
+        policy_ = policy.Identity(
+            identity="foo@example.com",
+            issuer="https://accounts.google.com",
+        )
+        policy_.verify(cert)
+
+    def test_both_present_v1_mismatch_fails(self):
+        cert = _make_cert(
+            email="foo@example.com",
+            issuer_v1="https://evil.example.com",
+            issuer_v2="https://accounts.google.com",
+        )
+        policy_ = policy.Identity(
+            identity="foo@example.com",
+            issuer="https://accounts.google.com",
+        )
+        with pytest.raises(
+            VerificationError,
+            match="Certificate's OIDCIssuer does not match",
+        ):
+            policy_.verify(cert)
+
+    def test_both_present_v2_mismatch_fails(self):
+        cert = _make_cert(
+            email="foo@example.com",
+            issuer_v1="https://accounts.google.com",
+            issuer_v2="https://evil.example.com",
+        )
+        policy_ = policy.Identity(
+            identity="foo@example.com",
+            issuer="https://accounts.google.com",
+        )
+        with pytest.raises(
+            VerificationError,
+            match="Certificate's OIDCIssuerV2 does not match",
+        ):
+            policy_.verify(cert)
 
 
 class TestSingleExtPolicy:
