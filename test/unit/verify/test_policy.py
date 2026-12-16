@@ -13,13 +13,34 @@
 # limitations under the License.
 
 import re
+from datetime import UTC, datetime, timedelta
 
 import pretend
 import pytest
+from cryptography import x509
+from cryptography.hazmat import asn1
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509 import ExtensionNotFound
 
 from sigstore.errors import VerificationError
 from sigstore.verify import policy
+
+
+def _cert_with_sans(sans: list[x509.GeneralName]) -> x509.Certificate:
+    key = ec.generate_private_key(ec.SECP256R1())
+    now = datetime.now(UTC)
+    return (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([]))
+        .issuer_name(x509.Name([]))
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(minutes=10))
+        .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+        .sign(key, hashes.SHA256())
+    )
 
 
 class TestVerificationPolicy:
@@ -150,6 +171,85 @@ class TestIdentity:
             match="Certificate's SANs do not match",
         ):
             policy_.verify(bundle.signing_certificate)
+
+    @pytest.mark.parametrize(
+        "identity",
+        [
+            "https://example.com/identity",
+            "https://example.com/" + "a" * 128,
+            "üñîçødé@example.com",
+        ],
+    )
+    def test_othername_san_succeeds(self, identity):
+        cert = _cert_with_sans(
+            [
+                x509.OtherName(
+                    policy._OTHERNAME_OID,
+                    asn1.encode_der(identity),
+                )
+            ]
+        )
+
+        policy.Identity(identity=identity).verify(cert)
+
+    def test_othername_san_ignores_unrelated_oid(self):
+        identity = "https://example.com/identity"
+        cert = _cert_with_sans(
+            [
+                x509.OtherName(
+                    x509.ObjectIdentifier("1.2.3.4"),
+                    b"\x02\x01\x01",
+                ),
+                x509.OtherName(
+                    policy._OTHERNAME_OID,
+                    asn1.encode_der(identity),
+                ),
+            ]
+        )
+
+        policy.Identity(identity=identity).verify(cert)
+
+    def test_othername_san_non_utf8string_fails(self):
+        cert = _cert_with_sans(
+            [
+                x509.OtherName(
+                    policy._OTHERNAME_OID,
+                    b"\x16\x05alice",  # IA5String, not UTF8String
+                )
+            ]
+        )
+
+        with pytest.raises(
+            VerificationError,
+            match="OtherName SAN is not a valid DER-encoded UTF8String",
+        ):
+            policy.Identity(identity="alice").verify(cert)
+
+    @pytest.mark.parametrize(
+        "malformed_der",
+        [
+            b"",
+            b"alice",
+            b"\x0c\x05abc",
+            b"\x0c\x05alice\x00",
+            b"\x0c\x02\xff\xfe",
+        ],
+    )
+    def test_othername_san_malformed_der_fails(self, malformed_der):
+        san_ext = x509.SubjectAlternativeName(
+            [x509.OtherName(policy._OTHERNAME_OID, malformed_der)]
+        )
+        cert = pretend.stub(
+            extensions=pretend.stub(
+                get_extension_for_class=lambda cls: pretend.stub(value=san_ext)
+            )
+        )
+
+        with pytest.raises(
+            VerificationError,
+            match="OtherName SAN is not a valid DER-encoded UTF8String",
+        ):
+            policy.Identity(identity="alice").verify(cert)
 
 
 class TestSingleExtPolicy:

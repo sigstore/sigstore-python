@@ -23,6 +23,9 @@ All versions prior to 0.9.0 are untracked.
 
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
+* `policy.Identity` now DER-decodes Fulcio `OtherName` SAN values
+  (`1.3.6.1.4.1.57264.1.7`) as `UTF8String` instead of decoding raw DER bytes
+  as UTF-8.
 
 ## [4.6.0]
 

@@ -464,13 +464,14 @@ class Identity:
         san_ext = cert.extensions.get_extension_for_class(SubjectAlternativeName).value
         all_sans = set(san_ext.get_values_for_type(RFC822Name))
         all_sans.update(san_ext.get_values_for_type(UniformResourceIdentifier))
-        all_sans.update(
-            [
-                on.value.decode()
-                for on in san_ext.get_values_for_type(OtherName)
-                if on.type_id == _OTHERNAME_OID
-            ]
-        )
+        for on in san_ext.get_values_for_type(OtherName):
+            if on.type_id == _OTHERNAME_OID:
+                try:
+                    all_sans.add(asn1.decode_der(str, on.value))
+                except ValueError as exc:
+                    raise VerificationError(
+                        "Certificate's OtherName SAN is not a valid DER-encoded UTF8String"
+                    ) from exc
 
         verified = self._identity in all_sans
         if not verified:
