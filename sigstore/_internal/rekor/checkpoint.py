@@ -19,7 +19,6 @@ Rekor Checkpoint machinery.
 from __future__ import annotations
 
 import base64
-import binascii
 import re
 import struct
 import typing
@@ -88,8 +87,10 @@ class LogCheckpoint(BaseModel):
 
         try:
             root_hash = base64.b64decode(lines[2]).hex()
-        except binascii.Error:
-            raise VerificationError("malformed LogCheckpoint: invalid root hash")
+        except ValueError as exc:
+            raise VerificationError(
+                "malformed LogCheckpoint: invalid root hash"
+            ) from exc
 
         return LogCheckpoint(
             origin=origin,
@@ -156,7 +157,12 @@ class SignedNote:
         sig_parser = re.compile(r"\u2014 (\S+) (\S+)\n")
         signatures: list[RekorSignature] = []
         for name, signature in re.findall(sig_parser, data):
-            signature_bytes: bytes = base64.b64decode(signature)
+            try:
+                signature_bytes: bytes = base64.b64decode(signature)
+            except ValueError as exc:
+                raise VerificationError(
+                    "malformed Note: invalid base64 signature"
+                ) from exc
             if len(signature_bytes) < 5:
                 raise VerificationError(
                     "malformed Note: signature contains too few bytes"

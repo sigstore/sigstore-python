@@ -165,6 +165,52 @@ def test_verifier_certificate_chain_rejects_invalid_time(signing_bundle):
         verifier._verify_chain_at_time(bundle.signing_certificate, timestamp)
 
 
+@pytest.mark.parametrize("integrated_time", ["253402300800", "18446744073709551615"])
+def test_verifier_rejects_out_of_range_integrated_time(
+    asset, null_policy, integrated_time
+):
+    raw = json.loads(asset("bundle_v3.txt.sigstore").read_bytes())
+    raw["verificationMaterial"]["tlogEntries"][0]["integratedTime"] = integrated_time
+    bundle = Bundle.from_json(json.dumps(raw))
+
+    verifier = Verifier.staging(offline=True)
+    with pytest.raises(VerificationError, match="invalid integrated time"):
+        verifier.verify_artifact(
+            asset("bundle_v3.txt").read_bytes(), bundle, null_policy
+        )
+
+
+@pytest.mark.parametrize("log_index", ["9007199254740992", "18446744073709551615"])
+def test_verifier_rejects_out_of_domain_log_index(asset, null_policy, log_index):
+    raw = json.loads(asset("bundle_v3.txt.sigstore").read_bytes())
+    raw["verificationMaterial"]["tlogEntries"][0]["logIndex"] = log_index
+    bundle = Bundle.from_json(json.dumps(raw))
+
+    verifier = Verifier.staging(offline=True)
+    with pytest.raises(VerificationError, match="failed to canonicalize log entry"):
+        verifier.verify_artifact(
+            asset("bundle_v3.txt").read_bytes(), bundle, null_policy
+        )
+
+
+def test_verifier_rejects_invalid_checkpoint_signature_base64(asset, null_policy):
+    raw = json.loads(asset("bundle_v3.txt.sigstore").read_bytes())
+    envelope = raw["verificationMaterial"]["tlogEntries"][0]["inclusionProof"][
+        "checkpoint"
+    ]["envelope"]
+    header = envelope.split("\n\n")[0]
+    raw["verificationMaterial"]["tlogEntries"][0]["inclusionProof"]["checkpoint"][
+        "envelope"
+    ] = f"{header}\n\n\u2014 rekor.sigstage.dev A\n"
+    bundle = Bundle.from_json(json.dumps(raw))
+
+    verifier = Verifier.staging(offline=True)
+    with pytest.raises(VerificationError, match="invalid base64 signature"):
+        verifier.verify_artifact(
+            asset("bundle_v3.txt").read_bytes(), bundle, null_policy
+        )
+
+
 @pytest.mark.staging
 def test_verifier_email_identity(signing_materials):
     verifier = Verifier.staging()

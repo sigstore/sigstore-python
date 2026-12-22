@@ -23,6 +23,10 @@ All versions prior to 0.9.0 are untracked.
 
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
+* Malformed X.509 certificates, out-of-range `integratedTime` timestamps,
+  out-of-domain `logIndex` values during SET canonicalization, and invalid
+  base64 signatures in checkpoint notes now consistently raise `InvalidBundle`
+  or `VerificationError` instead of leaking underlying decoder exceptions.
 
 ## [4.6.0]
 

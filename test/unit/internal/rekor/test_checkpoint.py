@@ -16,7 +16,7 @@ import base64
 
 import pytest
 
-from sigstore._internal.rekor.checkpoint import LogCheckpoint
+from sigstore._internal.rekor.checkpoint import LogCheckpoint, SignedNote
 from sigstore.errors import VerificationError
 
 
@@ -41,7 +41,21 @@ class TestLogCheckpoint:
         with pytest.raises(VerificationError, match="invalid log size"):
             LogCheckpoint.from_text(f"rekor.example - 123\nNOTANINT\n{root_hash}\n")
 
-    def test_from_text_invalid_root_hash(self):
+    @pytest.mark.parametrize(
+        "bad_hash", ["!!!notbase64!!!", "\u00ff\u00ff\u00ff\u00ff"]
+    )
+    def test_from_text_invalid_root_hash(self, bad_hash):
         # An undecodable base64 root hash must also surface as a VerificationError.
         with pytest.raises(VerificationError, match="invalid root hash"):
-            LogCheckpoint.from_text("rekor.example - 123\n42\n!!!notbase64!!!\n")
+            LogCheckpoint.from_text(f"rekor.example - 123\n42\n{bad_hash}\n")
+
+
+class TestSignedNote:
+    @pytest.mark.parametrize("bad_sig", ["A", "AA=", "\u00ff\u00ff\u00ff\u00ff"])
+    def test_from_text_invalid_base64_signature(self, bad_sig):
+        root_hash = base64.b64encode(b"\x00" * 32).decode()
+        note = (
+            f"rekor.example - 123\n42\n{root_hash}\n\n\u2014 rekor.example {bad_sig}\n"
+        )
+        with pytest.raises(VerificationError, match="invalid base64 signature"):
+            SignedNote.from_text(note)

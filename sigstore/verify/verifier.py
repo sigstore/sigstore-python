@@ -235,10 +235,17 @@ class Verifier:
                     "Integrated time only supported for dsse/hashedrekord 0.0.1 types"
                 )
 
+            try:
+                integrated_time = datetime.fromtimestamp(timestamp, tz=UTC)
+            except (OverflowError, OSError, ValueError) as exc:
+                raise VerificationError(
+                    f"invalid integrated time: {timestamp}"
+                ) from exc
+
             verified_timestamps.append(
                 TimestampVerificationResult(
                     source=TimestampSource.TRANSPARENCY_SERVICE,
-                    time=datetime.fromtimestamp(timestamp, tz=UTC),
+                    time=integrated_time,
                 )
             )
         return verified_timestamps

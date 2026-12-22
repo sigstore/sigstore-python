@@ -31,6 +31,10 @@ import rfc8785
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509 import (
     Certificate,
+    DuplicateExtension,
+    ExtensionNotFound,
+    InvalidVersion,
+    UnsupportedGeneralNameType,
     load_der_x509_certificate,
 )
 from pydantic import TypeAdapter
@@ -193,7 +197,10 @@ class TransparencyLogEntry:
             "logIndex": self._inner.log_index,
         }
 
-        return rfc8785.dumps(payload)
+        try:
+            return rfc8785.dumps(payload)
+        except rfc8785.CanonicalizationError as exc:
+            raise VerificationError(f"failed to canonicalize log entry: {exc}") from exc
 
     def _verify_set(self, keyring: RekorKeyring) -> None:
         """
@@ -407,9 +414,12 @@ class Bundle:
             if not self._inner.verification_material.certificate:
                 raise InvalidBundle("expected certificate in bundle")
 
-            leaf_cert = load_der_x509_certificate(
-                self._inner.verification_material.certificate.raw_bytes
-            )
+            try:
+                leaf_cert = load_der_x509_certificate(
+                    self._inner.verification_material.certificate.raw_bytes
+                )
+            except ValueError as exc:
+                raise InvalidBundle(f"invalid X.509 certificate: {exc}") from exc
         else:
             # In older bundles, there is an entire pool (misleadingly called
             # a chain) of certificates, the first of which is the signing
@@ -429,21 +439,40 @@ class Bundle:
             # We expect some old bundles to violate the rules around root
             # and intermediate CAs, so we issue warnings and not hard errors
             # in those cases.
-            leaf_cert, *chain_certs = (
-                load_der_x509_certificate(cert.raw_bytes) for cert in chain.certificates
-            )
-            if not cert_is_leaf(leaf_cert):
-                raise InvalidBundle(
-                    "bundle contains an invalid leaf or non-leaf certificate in the leaf position"
+            try:
+                leaf_cert, *chain_certs = (
+                    load_der_x509_certificate(cert.raw_bytes)
+                    for cert in chain.certificates
                 )
+            except ValueError as exc:
+                raise InvalidBundle(
+                    f"invalid X.509 certificate in chain: {exc}"
+                ) from exc
 
-            for chain_cert in chain_certs:
-                # TODO: We should also retrieve the root of trust here and
-                # cross-check against it.
-                if cert_is_root_ca(chain_cert):
-                    _logger.warning(
-                        "this bundle contains a root CA, making it subject to misuse"
+            try:
+                if not cert_is_leaf(leaf_cert):
+                    raise InvalidBundle(
+                        "bundle contains an invalid leaf or non-leaf certificate in the leaf position"
                     )
+
+                for chain_cert in chain_certs:
+                    # TODO: We should also retrieve the root of trust here and
+                    # cross-check against it.
+                    if cert_is_root_ca(chain_cert):
+                        _logger.warning(
+                            "this bundle contains a root CA, making it subject to misuse"
+                        )
+            except (
+                ValueError,
+                DuplicateExtension,
+                ExtensionNotFound,
+                InvalidVersion,
+                UnsupportedGeneralNameType,
+                VerificationError,
+            ) as exc:
+                raise InvalidBundle(
+                    f"invalid X.509 certificate in chain: {exc}"
+                ) from exc
 
         self._signing_certificate = leaf_cert
 

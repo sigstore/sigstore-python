@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import json
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from unittest.mock import Mock
 
 import pytest
@@ -73,6 +73,14 @@ class TestTransparencyLogEntry:
             )
             == bundle.log_entry
         )
+
+    @pytest.mark.parametrize("log_index", [2**53, 2**64 - 1])
+    def test_encode_canonical_out_of_domain_integer(self, signing_bundle, log_index):
+        _, bundle = signing_bundle("bundle_v3.txt")
+        bundle.log_entry._inner.log_index = log_index
+
+        with pytest.raises(VerificationError, match="failed to canonicalize log entry"):
+            bundle.log_entry._encode_canonical()
 
 
 class TestTimestampVerificationData:
@@ -178,6 +186,44 @@ class TestBundle:
             match=r"bundle must contain an inclusion promise or signed timestamp\(s\)",
         ):
             signing_bundle("bundle_v3_no_signed_time.txt")
+
+    def test_invalid_certificate_der_v3(self, asset):
+        raw = json.loads(asset("bundle_v3.txt.sigstore").read_bytes())
+        raw["verificationMaterial"]["certificate"]["rawBytes"] = b64encode(
+            b"not-valid-der"
+        ).decode()
+
+        with pytest.raises(InvalidBundle, match="invalid X.509 certificate"):
+            Bundle.from_json(json.dumps(raw))
+
+    def test_invalid_certificate_der_chain(self, asset):
+        raw = json.loads(asset("bundle.txt.sigstore").read_bytes())
+        raw["verificationMaterial"]["x509CertificateChain"]["certificates"][0][
+            "rawBytes"
+        ] = b64encode(b"not-valid-der").decode()
+
+        with pytest.raises(InvalidBundle, match="invalid X.509 certificate in chain"):
+            Bundle.from_json(json.dumps(raw))
+
+    @pytest.mark.parametrize("append_to_chain", [False, True])
+    def test_invalid_certificate_extension_in_chain(self, asset, append_to_chain):
+        raw = json.loads(asset("bundle.txt.sigstore").read_bytes())
+        certs = raw["verificationMaterial"]["x509CertificateChain"]["certificates"]
+        der = bytearray(b64decode(certs[0]["rawBytes"]))
+        # Corrupt the KeyUsage (2.5.29.15) extension value so DER parsing
+        # succeeds but lazy extension decoding fails.
+        oid_pos = der.find(b"\x55\x1d\x0f")
+        assert oid_pos != -1
+        octet_pos = der.index(0x04, oid_pos + 3)
+        der[octet_pos + 2] ^= 0xFF
+        corrupt_b64 = b64encode(bytes(der)).decode()
+        if append_to_chain:
+            certs.append({"rawBytes": corrupt_b64})
+        else:
+            certs[0]["rawBytes"] = corrupt_b64
+
+        with pytest.raises(InvalidBundle, match="invalid X.509 certificate in chain"):
+            Bundle.from_json(json.dumps(raw))
 
 
 class TestKnownBundleTypes:
