@@ -151,6 +151,36 @@ class TestIdentity:
         ):
             policy_.verify(bundle.signing_certificate)
 
+    def test_fails_missing_san_extension(self):
+        import datetime
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        now = datetime.datetime.now(datetime.timezone.utc)
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "no-san")])
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=1))
+            .not_valid_after(now + datetime.timedelta(minutes=10))
+            .sign(key, hashes.SHA256())
+        )
+
+        policy_ = policy.Identity(identity="signer@example.com")
+        with pytest.raises(
+            VerificationError,
+            match="SubjectAlternativeName",
+        ):
+            policy_.verify(cert)
+
+        # AnyOf must catch VerificationError and fall through to the next policy.
+        policy.AnyOf([policy_, policy.UnsafeNoOp()]).verify(cert)
+
 
 class TestSingleExtPolicy:
     def test_succeeds(self, signing_bundle):

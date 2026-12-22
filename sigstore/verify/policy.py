@@ -461,7 +461,14 @@ class Identity:
             self._issuer.verify(cert)
 
         # Build a set of all valid identities.
-        san_ext = cert.extensions.get_extension_for_class(SubjectAlternativeName).value
+        try:
+            san_ext = cert.extensions.get_extension_for_class(
+                SubjectAlternativeName
+            ).value
+        except ExtensionNotFound:
+            raise VerificationError(
+                "Certificate does not contain SubjectAlternativeName extension"
+            )
         all_sans = set(san_ext.get_values_for_type(RFC822Name))
         all_sans.update(san_ext.get_values_for_type(UniformResourceIdentifier))
         all_sans.update(
