@@ -133,6 +133,7 @@ class _OAuthFlow:
     ) -> None:
         self._server.shutdown()
         self._server_thread.join()
+        self._server.server_close()
 
 
 class _OAuthRedirectHandler(http.server.BaseHTTPRequestHandler):

@@ -123,3 +123,24 @@ def test_identity_token_csrf_protection():
         # Call identity_token() and expect IdentityError due to state mismatch
         with pytest.raises(IdentityError, match="OAuth state mismatch"):
             issuer.identity_token()
+
+
+def test_oauth_flow_closes_redirect_server() -> None:
+    """
+    Verify that _OAuthFlow closes the redirect server's listening socket on exit.
+    """
+    from sigstore._internal.oidc.oauth import _OAuthFlow
+
+    with patch("sigstore.oidc.urllib3.PoolManager") as MockPoolManager:
+        mock_config_response = MagicMock(status=200)
+        mock_config_response.json.return_value = {
+            "authorization_endpoint": "https://auth.example.com",
+            "token_endpoint": "https://token.example.com",
+        }
+        MockPoolManager.return_value.request.return_value = mock_config_response
+        issuer = Issuer("https://issuer.example.com")
+
+    with _OAuthFlow("sigstore", "", issuer) as server:
+        assert server.socket.fileno() != -1
+
+    assert server.socket.fileno() == -1

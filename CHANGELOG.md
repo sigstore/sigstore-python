@@ -23,6 +23,9 @@ All versions prior to 0.9.0 are untracked.
 
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
+* The OAuth redirect server used by `Issuer.identity_token` now closes its
+  listening socket when the flow ends, so the call no longer leaves an open
+  socket behind.
 
 ## [4.6.0]
 
