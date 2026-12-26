@@ -17,40 +17,77 @@ import rfc3161_client
 import urllib3
 
 from sigstore._internal.timestamp import TimestampAuthorityClient, TimestampError
-from sigstore._utils import sha256_digest
 
 
 class TestTimestampAuthorityClient:
-    @pytest.mark.timestamp_authority
-    def test_sign_request(self, tsa_url: str):
-        tsa = TimestampAuthorityClient(tsa_url)
-        response = tsa.request_timestamp(b"hello")
-        assert response
+    def test_sign_request(self, asset, monkeypatch):
+        ts_bytes = asset("tsa/issue1482-timestamp-with-no-cert").read_bytes()
+        ts = rfc3161_client.decode_timestamp_response(ts_bytes)
+        response = urllib3.HTTPResponse(body=ts_bytes, status=200)
+        req = pretend.stub(
+            as_bytes=lambda: b"req",
+            nonce=ts.tst_info.nonce,
+            message_imprint=pretend.stub(
+                hash_algorithm=ts.tst_info.message_imprint.hash_algorithm,
+                message=ts.tst_info.message_imprint.message,
+            ),
+        )
+        monkeypatch.setattr(
+            rfc3161_client.TimestampRequestBuilder, "build", lambda self: req
+        )
+
+        tsa = TimestampAuthorityClient("http://fake-url")
+        request = pretend.call_recorder(lambda *a, **kw: response)
+        monkeypatch.setattr(tsa._http, "request", request)
+
+        result = tsa.request_timestamp(b"hello")
+        assert request.calls == [pretend.call("POST", "http://fake-url", body=b"req")]
+        assert result
         assert (
-            response.tst_info.message_imprint.message == sha256_digest(b"hello").digest
+            result.tst_info.message_imprint.message
+            == ts.tst_info.message_imprint.message
         )
         assert (
-            response.tst_info.message_imprint.hash_algorithm.dotted_string
+            result.tst_info.message_imprint.hash_algorithm.dotted_string
             == "2.16.840.1.101.3.4.2.1"
         )  # SHA256 OID
 
-    @pytest.mark.timestamp_authority
-    def test_sign_request_invalid_url(self):
+    def test_sign_request_invalid_url(self, monkeypatch):
         tsa = TimestampAuthorityClient("http://fake-url")
+        monkeypatch.setattr(
+            tsa._http,
+            "request",
+            pretend.raiser(urllib3.exceptions.HTTPError("connection failed")),
+        )
+
         with pytest.raises(TimestampError, match="error while sending"):
             tsa.request_timestamp(b"hello")
 
-    @pytest.mark.timestamp_authority
-    def test_sign_request_invalid_request(self, tsa_url):
-        tsa = TimestampAuthorityClient(tsa_url)
+    def test_sign_request_invalid_request(self, monkeypatch):
+        tsa = TimestampAuthorityClient("http://fake-url")
+        monkeypatch.setattr(
+            tsa._http,
+            "request",
+            pretend.raiser(AssertionError("unexpected HTTP request")),
+        )
         with pytest.raises(TimestampError, match="invalid request"):
             tsa.request_timestamp(b"")  # empty value here
 
-    @pytest.mark.timestamp_authority
-    def test_invalid_response(self, tsa_url, monkeypatch):
-        monkeypatch.setattr(urllib3.HTTPResponse, "data", b"invalid-response")
+    def test_http_error_response(self, monkeypatch):
+        response = urllib3.HTTPResponse(body=b"", status=500)
+        tsa = TimestampAuthorityClient("http://fake-url")
+        monkeypatch.setattr(tsa._http, "request", lambda *a, **kw: response)
 
-        tsa = TimestampAuthorityClient(tsa_url)
+        with pytest.raises(
+            TimestampError, match="error while sending the request to the TSA: HTTP 500"
+        ):
+            tsa.request_timestamp(b"hello")
+
+    def test_invalid_response(self, monkeypatch):
+        response = urllib3.HTTPResponse(body=b"invalid-response", status=200)
+        tsa = TimestampAuthorityClient("http://fake-url")
+        monkeypatch.setattr(tsa._http, "request", lambda *a, **kw: response)
+
         with pytest.raises(TimestampError, match="invalid response"):
             tsa.request_timestamp(b"hello")
 
