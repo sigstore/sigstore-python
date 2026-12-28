@@ -32,7 +32,12 @@ jobs:
           entrypoint: ${{ github.workspace }}/test/integration/sigstore-python-conformance
           xfail: "test_verify*intoto-with-custom-trust-root]
             test_verify*managed-key-happy-path]
-            test_verify*managed-key-and-trusted-root]" # see issues 1442, 1244
+            test_verify*managed-key-and-trusted-root]
+            test_verify*managed-key-happy-path-ecdsa-p384]
+            test_verify*rekor2-ephemeral-ecdsa-p384]
+            test_verify*happy-path-v0.3-ephemeral-ecdsa-p384]
+            test_verify*rekor2-server-ecdsa-p384]
+            test_verify*bundle-rekor1-ecdsa-p384]" # see issues 1442, 1244; sha384 digests not yet supported
 
   file-issue-on-failure:
     needs: [ conformance ]
