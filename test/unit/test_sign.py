@@ -13,18 +13,22 @@
 # limitations under the License.
 import hashlib
 import secrets
+from datetime import UTC, datetime, timedelta
 
 import pretend
 import pytest
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from sigstore_models.common.v1 import HashAlgorithm
 
 import sigstore.oidc
 from sigstore.dsse import StatementBuilder, Subject
 from sigstore.errors import VerificationError
 from sigstore.hashes import Hashed
+from sigstore._internal.fulcio import ExpiredCertificate
 from sigstore.sign import Signer, SigningContext
 from sigstore.verify.policy import UnsafeNoOp
 
@@ -70,6 +74,71 @@ def test_build_csr_non_ascii_identity_produces_valid_csr():
     der = csr.public_bytes(serialization.Encoding.DER)
     reparsed = x509.load_der_x509_csr(der)
     assert len(reparsed.subject) == 0
+
+
+def _self_signed_cert(key, not_valid_after):
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test")])
+    return (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(datetime.now(UTC) - timedelta(days=2))
+        .not_valid_after(not_valid_after)
+        .sign(key, hashes.SHA256())
+    )
+
+
+def _signer_with_expired_cached_cert(monkeypatch, *, identity_valid, renewed_cert):
+    signer = Signer.__new__(Signer)
+    signer._identity_token = pretend.stub(
+        in_validity_period=lambda: identity_valid
+    )
+    key = ec.generate_private_key(ec.SECP256R1())
+    signer._Signer__cached_private_key = key
+    signer._Signer__cached_signing_certificate = _self_signed_cert(
+        key, datetime.now(UTC) - timedelta(hours=1)
+    )
+    posts = []
+    signer._signing_ctx = pretend.stub(
+        _fulcio=pretend.stub(
+            signing_cert=pretend.stub(
+                post=lambda csr, token: posts.append(csr)
+                or pretend.stub(cert=renewed_cert, chain=[])
+            )
+        ),
+        _trusted_root=pretend.stub(ct_keyring=lambda purpose: None),
+    )
+    monkeypatch.setattr("sigstore.sign.verify_sct", lambda *args: None)
+    return signer, posts
+
+
+def test_signer_renews_expired_cached_certificate(monkeypatch):
+    key = ec.generate_private_key(ec.SECP256R1())
+    renewed = _self_signed_cert(key, datetime.now(UTC) + timedelta(hours=1))
+    signer, posts = _signer_with_expired_cached_cert(
+        monkeypatch, identity_valid=True, renewed_cert=renewed
+    )
+
+    assert signer._signing_cert() is renewed
+    assert len(posts) == 1
+    # The renewed certificate is cached, so a second call does not
+    # request another one from Fulcio.
+    assert signer._signing_cert() is renewed
+    assert len(posts) == 1
+
+
+def test_signer_expired_cached_certificate_and_identity(monkeypatch):
+    key = ec.generate_private_key(ec.SECP256R1())
+    renewed = _self_signed_cert(key, datetime.now(UTC) + timedelta(hours=1))
+    signer, posts = _signer_with_expired_cached_cert(
+        monkeypatch, identity_valid=False, renewed_cert=renewed
+    )
+
+    with pytest.raises(ExpiredCertificate):
+        signer._signing_cert()
+    assert posts == []
 
 
 @pytest.mark.staging
