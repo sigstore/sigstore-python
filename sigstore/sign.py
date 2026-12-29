@@ -154,9 +154,11 @@ class Signer:
         # If a cached certificate exists, use it until it expires.
         if self.__cached_signing_certificate:
             not_valid_after = self.__cached_signing_certificate.not_valid_after_utc
-            if datetime.now(UTC) > not_valid_after:
+            if datetime.now(UTC) <= not_valid_after:
+                return self.__cached_signing_certificate
+            if not self._identity_token.in_validity_period():
                 raise ExpiredCertificate
-            return self.__cached_signing_certificate
+            _logger.debug("Cached certificate expired; requesting a new one...")
 
         # Our CSR cannot possibly succeed if our underlying identity token
         # is expired.
@@ -178,6 +180,10 @@ class Signer:
         )
 
         _logger.debug("Successfully verified SCT...")
+        # In caching mode, replace the (possibly expired) cached certificate
+        # so subsequent signing operations reuse the renewed one.
+        if self.__cached_private_key is not None:
+            self.__cached_signing_certificate = certificate_response.cert
 
         return certificate_response.cert
 
