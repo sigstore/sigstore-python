@@ -58,10 +58,7 @@ from sigstore_models.common.v1 import HashOutput, MessageSignature
 
 from sigstore import dsse
 from sigstore import hashes as sigstore_hashes
-from sigstore._internal.fulcio import (
-    ExpiredCertificate,
-    FulcioClient,
-)
+from sigstore._internal.fulcio import FulcioClient
 from sigstore._internal.rekor import EntryRequestBody, RekorLogSubmitter
 from sigstore._internal.sct import verify_sct
 from sigstore._internal.timestamp import TimestampAuthorityClient, TimestampError
@@ -156,8 +153,6 @@ class Signer:
             not_valid_after = self.__cached_signing_certificate.not_valid_after_utc
             if datetime.now(UTC) <= not_valid_after:
                 return self.__cached_signing_certificate
-            if not self._identity_token.in_validity_period():
-                raise ExpiredCertificate
             _logger.debug("Cached certificate expired; requesting a new one...")
 
         # Our CSR cannot possibly succeed if our underlying identity token

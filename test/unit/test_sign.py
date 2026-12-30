@@ -18,8 +18,7 @@ from datetime import UTC, datetime, timedelta
 import pretend
 import pytest
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from sigstore_models.common.v1 import HashAlgorithm
@@ -28,7 +27,7 @@ import sigstore.oidc
 from sigstore.dsse import StatementBuilder, Subject
 from sigstore.errors import VerificationError
 from sigstore.hashes import Hashed
-from sigstore._internal.fulcio import ExpiredCertificate
+from sigstore.oidc import ExpiredIdentity
 from sigstore.sign import Signer, SigningContext
 from sigstore.verify.policy import UnsafeNoOp
 
@@ -92,9 +91,7 @@ def _self_signed_cert(key, not_valid_after):
 
 def _signer_with_expired_cached_cert(monkeypatch, *, identity_valid, renewed_cert):
     signer = Signer.__new__(Signer)
-    signer._identity_token = pretend.stub(
-        in_validity_period=lambda: identity_valid
-    )
+    signer._identity_token = pretend.stub(in_validity_period=lambda: identity_valid)
     key = ec.generate_private_key(ec.SECP256R1())
     signer._Signer__cached_private_key = key
     signer._Signer__cached_signing_certificate = _self_signed_cert(
@@ -104,8 +101,9 @@ def _signer_with_expired_cached_cert(monkeypatch, *, identity_valid, renewed_cer
     signer._signing_ctx = pretend.stub(
         _fulcio=pretend.stub(
             signing_cert=pretend.stub(
-                post=lambda csr, token: posts.append(csr)
-                or pretend.stub(cert=renewed_cert, chain=[])
+                post=lambda csr, token: (
+                    posts.append(csr) or pretend.stub(cert=renewed_cert, chain=[])
+                )
             )
         ),
         _trusted_root=pretend.stub(ct_keyring=lambda purpose: None),
@@ -136,7 +134,7 @@ def test_signer_expired_cached_certificate_and_identity(monkeypatch):
         monkeypatch, identity_valid=False, renewed_cert=renewed
     )
 
-    with pytest.raises(ExpiredCertificate):
+    with pytest.raises(ExpiredIdentity):
         signer._signing_cert()
     assert posts == []
 
