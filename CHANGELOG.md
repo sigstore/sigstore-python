@@ -28,6 +28,9 @@ All versions prior to 0.9.0 are untracked.
 
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
+* A cached `Signer` now requests a new signing certificate when its cached
+  certificate has expired but its identity token is still valid, instead of
+  raising `ExpiredCertificate`.
 
 ## [4.6.0]
 

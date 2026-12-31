@@ -58,10 +58,7 @@ from sigstore_models.common.v1 import HashOutput, MessageSignature
 
 from sigstore import dsse
 from sigstore import hashes as sigstore_hashes
-from sigstore._internal.fulcio import (
-    ExpiredCertificate,
-    FulcioClient,
-)
+from sigstore._internal.fulcio import FulcioClient
 from sigstore._internal.rekor import EntryRequestBody, RekorLogSubmitter
 from sigstore._internal.sct import verify_sct
 from sigstore._internal.timestamp import TimestampAuthorityClient, TimestampError
@@ -154,9 +151,9 @@ class Signer:
         # If a cached certificate exists, use it until it expires.
         if self.__cached_signing_certificate:
             not_valid_after = self.__cached_signing_certificate.not_valid_after_utc
-            if datetime.now(UTC) > not_valid_after:
-                raise ExpiredCertificate
-            return self.__cached_signing_certificate
+            if datetime.now(UTC) <= not_valid_after:
+                return self.__cached_signing_certificate
+            _logger.debug("Cached certificate expired; requesting a new one...")
 
         # Our CSR cannot possibly succeed if our underlying identity token
         # is expired.
@@ -178,6 +175,10 @@ class Signer:
         )
 
         _logger.debug("Successfully verified SCT...")
+        # In caching mode, replace the (possibly expired) cached certificate
+        # so subsequent signing operations reuse the renewed one.
+        if self.__cached_private_key is not None:
+            self.__cached_signing_certificate = certificate_response.cert
 
         return certificate_response.cert
 
