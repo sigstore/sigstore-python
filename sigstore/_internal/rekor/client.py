@@ -316,7 +316,7 @@ class RekorClient(RekorLogSubmitter):
         Construct a dsse request to submit to Rekor.
         """
         dsse = rekor_types.Dsse(
-            spec=rekor_types.dsse.DsseSchema(
+            spec=rekor_types.dsse.DsseV001Schema1(
                 proposed_content=rekor_types.dsse.ProposedContent(
                     envelope=envelope.to_json(),
                     verifiers=[

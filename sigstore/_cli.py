@@ -736,7 +736,7 @@ def _sign_file_threaded(
             print(signature, file=io)
 
     if outputs.certificate is not None:
-        cert_pem = signer._signing_cert().public_bytes(Encoding.PEM).decode()
+        cert_pem = result.signing_certificate.public_bytes(Encoding.PEM).decode()
         with outputs.certificate.open(mode="w", encoding="utf-8") as io:
             print(cert_pem, file=io)
 
@@ -778,9 +778,12 @@ def _sign_common(
     # Not all commands provide --predicate-type
     predicate_type = getattr(args, "predicate_type", None)
 
-    with signing_ctx.signer(identity) as signer:
+    for_dsse = predicate is not None
+    with signing_ctx._signer(identity, for_dsse=for_dsse) as signer:
         print("Using ephemeral certificate:")
-        cert_pem = signer._signing_cert().public_bytes(Encoding.PEM).decode()
+        cert_pem = (
+            signer._signing_cert(for_dsse=for_dsse).public_bytes(Encoding.PEM).decode()
+        )
         print(cert_pem)
 
         # sign in threads: this is relevant for especially Rekor v2 as otherwise we wait
@@ -1134,6 +1137,8 @@ def _collect_verification_state(
 
         _logger.debug(f"Verifying contents from: {file_or_hashed}")
 
+        # TODO: Once we drop support for detached materials, return the original
+        # input and bundle, and hash files during verification.
         all_materials.append((file_or_hashed, hashed, bundle))
 
     return (verifier, all_materials)
