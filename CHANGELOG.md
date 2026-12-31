@@ -28,6 +28,9 @@ All versions prior to 0.9.0 are untracked.
 
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
+* Treated `CertificateAuthority.validity_period_end` as an inclusive upper bound (`<=`)
+  during RFC 3161 timestamp verification, matching the closed `[start, end]` `TimeRange`
+  specification ([#2007](https://github.com/sigstore/sigstore-python/issues/2007)).
 
 ## [4.6.0]
 
