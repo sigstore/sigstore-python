@@ -140,3 +140,25 @@ jobs:
           coverage combine all-artifacts/coverage-data-*
           echo "## python coverage" >> $GITHUB_STEP_SUMMARY
           coverage report -m --format=markdown >> $GITHUB_STEP_SUMMARY
+
+  file-issue-on-scheduled-ci-failure:
+    needs: [all-tests-pass, coverage]
+    if: >-
+      always() && github.event_name == 'schedule' &&
+      github.repository == 'sigstore/sigstore-python' &&
+      (needs.all-tests-pass.result == 'failure' ||
+       needs.coverage.result == 'failure')
+    permissions:
+      issues: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: File an issue for scheduled CI failure
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: "[CI] Scheduled CI failed",
+              body: `See [run details](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}).`
+            });
