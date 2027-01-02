@@ -12,14 +12,37 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import datetime
 import re
 
 import pretend
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509 import ExtensionNotFound
+from cryptography.x509.oid import NameOID
 
 from sigstore.errors import VerificationError
 from sigstore.verify import policy
+
+
+def _build_test_cert(*extensions: x509.ExtensionType) -> x509.Certificate:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test")])
+    now = datetime.datetime.now(datetime.UTC)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(hours=1))
+    )
+    for ext in extensions:
+        builder = builder.add_extension(ext, critical=False)
+    return builder.sign(key, hashes.SHA256())
 
 
 class TestVerificationPolicy:
@@ -151,6 +174,34 @@ class TestIdentity:
         ):
             policy_.verify(bundle.signing_certificate)
 
+    def test_fails_missing_san_extension(self):
+        cert = _build_test_cert()
+        policy_ = policy.Identity(identity="a@example.com")
+
+        with pytest.raises(
+            VerificationError,
+            match="Certificate does not contain SubjectAlternativeName extension",
+        ):
+            policy_.verify(cert)
+
+        # AnyOf should treat a missing SAN extension as a verification failure
+        # rather than propagating cryptography's ExtensionNotFound.
+        policy.AnyOf([policy_, policy.UnsafeNoOp()]).verify(cert)
+
+    def test_fails_invalid_othername_utf8(self):
+        cert = _build_test_cert(
+            x509.SubjectAlternativeName(
+                [x509.OtherName(policy._OTHERNAME_OID, b"\x04\x02\xff\xfe")]
+            )
+        )
+        policy_ = policy.Identity(identity="a@example.com")
+
+        with pytest.raises(
+            VerificationError,
+            match="SubjectAlternativeName OtherName .* is not valid UTF-8",
+        ):
+            policy_.verify(cert)
+
 
 class TestOIDCDeploymentEnvironment:
     def test_checks_deployment_target(self, signing_bundle):
@@ -212,3 +263,27 @@ class TestSingleExtPolicy:
 
         policy_ = policy.AllOf(verification_policy_extensions)
         policy_.verify(bundle.signing_certificate)
+
+    def test_invalid_utf8_extension_raises_verification_error(self):
+        cert = _build_test_cert(
+            x509.UnrecognizedExtension(policy._OIDC_ISSUER_OID, b"\xff\xfe")
+        )
+        policy_ = policy.OIDCIssuer("https://example.com")
+
+        with pytest.raises(
+            VerificationError,
+            match="Certificate's OIDCIssuer .* extension is not valid UTF-8",
+        ):
+            policy_.verify(cert)
+
+    def test_invalid_der_v2_extension_raises_verification_error(self):
+        cert = _build_test_cert(
+            x509.UnrecognizedExtension(policy._OIDC_ISSUER_V2_OID, b"\xff\xfe")
+        )
+        policy_ = policy.OIDCIssuerV2("https://example.com")
+
+        with pytest.raises(
+            VerificationError,
+            match="Certificate's OIDCIssuerV2 .* extension is not a valid DER-encoded UTF8String",
+        ):
+            policy_.verify(cert)
