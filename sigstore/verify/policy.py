@@ -100,7 +100,13 @@ class _SingleX509ExtPolicy(ABC):
 
         # NOTE(ww): mypy is confused by the `Extension[ExtensionType]` returned
         # by `get_extension_for_oid` above.
-        ext_value = ext.value.decode()  # type: ignore[attr-defined]
+        try:
+            ext_value = ext.value.decode()  # type: ignore[attr-defined]
+        except UnicodeDecodeError as exc:
+            raise VerificationError(
+                f"Certificate's {self.__class__.__name__} "
+                f"({self.oid.dotted_string}) extension is not valid UTF-8"
+            ) from exc
         if ext_value != self._value:
             raise VerificationError(
                 f"Certificate's {self.__class__.__name__} does not match "
@@ -131,7 +137,13 @@ class _SingleX509ExtPolicyV2(_SingleX509ExtPolicy):
 
         # NOTE(ww): mypy is confused by the `Extension[ExtensionType]` returned
         # by `get_extension_for_oid` above.
-        ext_value = asn1.decode_der(str, ext.value)  # type: ignore[attr-defined]
+        try:
+            ext_value = asn1.decode_der(str, ext.value)  # type: ignore[attr-defined]
+        except ValueError as exc:
+            raise VerificationError(
+                f"Certificate's {self.__class__.__name__} "
+                f"({self.oid.dotted_string}) extension is not a valid DER-encoded UTF8String"
+            ) from exc
         if ext_value != self._value:
             raise VerificationError(
                 f"Certificate's {self.__class__.__name__} does not match "
@@ -471,16 +483,25 @@ class Identity:
             self._issuer.verify(cert)
 
         # Build a set of all valid identities.
-        san_ext = cert.extensions.get_extension_for_class(SubjectAlternativeName).value
+        try:
+            san_ext = cert.extensions.get_extension_for_class(
+                SubjectAlternativeName
+            ).value
+        except ExtensionNotFound as exc:
+            raise VerificationError(
+                "Certificate does not contain SubjectAlternativeName extension"
+            ) from exc
         all_sans = set(san_ext.get_values_for_type(RFC822Name))
         all_sans.update(san_ext.get_values_for_type(UniformResourceIdentifier))
-        all_sans.update(
-            [
-                on.value.decode()
-                for on in san_ext.get_values_for_type(OtherName)
-                if on.type_id == _OTHERNAME_OID
-            ]
-        )
+        for on in san_ext.get_values_for_type(OtherName):
+            if on.type_id == _OTHERNAME_OID:
+                try:
+                    all_sans.add(on.value.decode())
+                except UnicodeDecodeError as exc:
+                    raise VerificationError(
+                        f"Certificate's SubjectAlternativeName OtherName "
+                        f"({on.type_id.dotted_string}) is not valid UTF-8"
+                    ) from exc
 
         verified = self._identity in all_sans
         if not verified:
