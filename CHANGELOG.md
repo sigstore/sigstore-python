@@ -28,6 +28,11 @@ All versions prior to 0.9.0 are untracked.
 
 * Bundles with more than 32 signed timestamps are now rejected before decoding
   the timestamp responses.
+* Verification policies (`Identity`, `_SingleX509ExtPolicy`, and
+  `_SingleX509ExtPolicyV2`) now raise `VerificationError` instead of leaking
+  `ExtensionNotFound`, `UnicodeDecodeError`, or `ValueError` when a certificate
+  lacks a SubjectAlternativeName extension or contains malformed extension
+  values.
 
 ## [4.6.0]
 
